@@ -202,7 +202,7 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
     let mut wayland_copied = false;
 
     // 1. Wayland wl-copy with text/uri-list
-    if std::env::var("WAYLAND_DISPLAY").is_ok() {
+    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
         if let Ok(mut child) = std::process::Command::new("wl-copy")
             .args(["-t", "text/uri-list"])
             .stdin(std::process::Stdio::piped())

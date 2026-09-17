@@ -49,8 +49,12 @@ pub fn ensure_display_env() {
         }
     };
 
-    // 2. Ensure WAYLAND_DISPLAY is set if a Wayland socket exists
-    if std::env::var("WAYLAND_DISPLAY").is_err() {
+    // 2. Ensure WAYLAND_DISPLAY is set and valid
+    let wayland_valid = std::env::var("WAYLAND_DISPLAY")
+        .map(|name| runtime_dir.join(name).exists())
+        .unwrap_or(false);
+
+    if !wayland_valid {
         for i in 0..5 {
             let name = if i == 0 {
                 "wayland-0".to_string()
@@ -58,20 +62,27 @@ pub fn ensure_display_env() {
                 format!("wayland-{}", i)
             };
             if runtime_dir.join(&name).exists() {
-                debug!("auto-detected WAYLAND_DISPLAY={name}");
+                info!("auto-detected WAYLAND_DISPLAY={name}");
                 std::env::set_var("WAYLAND_DISPLAY", &name);
                 break;
             }
         }
     }
 
-    // 3. Ensure DISPLAY is set if an X11 socket exists
-    if std::env::var("DISPLAY").is_err() {
+    // 3. Ensure DISPLAY is set and valid
+    let display_valid = std::env::var("DISPLAY")
+        .map(|disp| {
+            let socket_num = disp.trim_start_matches(':');
+            std::path::Path::new(&format!("/tmp/.X11-unix/X{socket_num}")).exists()
+        })
+        .unwrap_or(false);
+
+    if !display_valid {
         for i in 0..5 {
             let x_socket = format!("/tmp/.X11-unix/X{}", i);
             if std::path::Path::new(&x_socket).exists() {
                 let disp = format!(":{}", i);
-                debug!("auto-detected DISPLAY={disp}");
+                info!("auto-detected DISPLAY={disp}");
                 std::env::set_var("DISPLAY", &disp);
                 break;
             }
@@ -104,12 +115,12 @@ pub fn ensure_display_env() {
 /// Read text from the local clipboard across all available backends (wl-paste, arboard, xclip, xsel).
 /// Prioritizes `text/uri-list` so file manager copies (COSMIC Files, Dolphin, Nautilus) are captured directly.
 pub fn get_text() -> Option<String> {
-    // Note: ensure_display_env() is intentionally NOT called here — it is called once at
-    // startup in main(). Calling it on every 750ms poll would run filesystem scans (e.g.
-    // read_dir on XDG_RUNTIME_DIR) thousands of times per hour with no benefit.
+    if std::env::var("WAYLAND_DISPLAY").is_err() || std::env::var("DISPLAY").is_err() {
+        ensure_display_env();
+    }
 
     // 1. Wayland: Prioritize text/uri-list if available
-    if std::env::var("WAYLAND_DISPLAY").is_ok() {
+    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
         if let Ok(output) = std::process::Command::new("wl-paste")
             .args(["-t", "text/uri-list", "--no-newline"])
             .output()
@@ -256,7 +267,7 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
     // 2. Wayland native fallback via wl-copy
     // wl-copy forks into background and retains the selection across app switches
     let mut wayland_copied = false;
-    if std::env::var("WAYLAND_DISPLAY").is_ok() {
+    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
         if let Ok(mut child) = std::process::Command::new("wl-copy")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
