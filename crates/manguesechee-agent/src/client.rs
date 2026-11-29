@@ -12,7 +12,6 @@ use tracing::{info, warn};
 
 use crate::clipboard;
 use crate::edge::EdgeDetector;
-use crate::session::{generate_code, load_known_peers, save_known_peers, show_outgoing_code};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -73,46 +72,6 @@ struct PeerIdentity {
     display_name: String,
 }
 
-async fn negotiate_tls(
-    transport: &mut TcpTransport,
-    addr: &str,
-    ipc_state: &crate::ipc_server::SharedState,
-) -> anyhow::Result<()> {
-    let local_tls_enabled = ipc_state.lock().unwrap().tls_enabled;
-    let _ = transport
-        .send(&Message::StartTls {
-            requested: local_tls_enabled,
-        })
-        .await;
-
-    let tls_active = match transport.receive().await {
-        Ok(Message::StartTlsAck { accept: true }) => {
-            info!("TLS accepted by peer; upgrading connection to TLS");
-            let client_config = manguesechee_network::tls::create_client_config()?;
-            let host = addr.split(':').next().unwrap_or("manguesechee.local");
-            transport.upgrade_to_tls_client(client_config, host).await?;
-            info!("TLS encryption established with {addr}");
-            true
-        }
-        Ok(Message::StartTlsAck { accept: false }) => {
-            if local_tls_enabled {
-                warn!("peer at {addr} does not have TLS enabled; connection is unencrypted (enable TLS on peer to secure traffic)");
-            } else {
-                info!("TLS is disabled locally; connection is unencrypted");
-            }
-            false
-        }
-        Ok(other) => {
-            warn!("peer sent unexpected response to StartTls ({other:?}); continuing unencrypted");
-            false
-        }
-        Err(e) => anyhow::bail!("connection error during TLS negotiation: {e}"),
-    };
-
-    ipc_state.lock().unwrap().tls_active = tls_active;
-    Ok(())
-}
-
 async fn exchange_identity(
     transport: &mut TcpTransport,
     local_name: &str,
@@ -145,60 +104,6 @@ async fn exchange_identity(
             })
         }
         other => anyhow::bail!("expected Identity, got {other:?}"),
-    }
-}
-
-async fn perform_pairing(
-    transport: &mut TcpTransport,
-    peer: &PeerIdentity,
-    local_name: &str,
-    local_id: &str,
-    local_display_name: &str,
-) -> anyhow::Result<Option<Message>> {
-    let mut known = load_known_peers().unwrap_or_default();
-    if known.contains(&peer.id) {
-        info!("peer already known — skipping pairing");
-        return Ok(None);
-    }
-
-    let code = generate_code();
-    show_outgoing_code(&peer.name, &code);
-    transport
-        .send(&Message::PairRequest {
-            name: local_name.to_string(),
-            id: local_id.to_string(),
-            code: code.clone(),
-            display_name: Some(local_display_name.to_string()),
-        })
-        .await?;
-
-    match transport.receive().await? {
-        Message::PairAccepted {
-            code: c, name, id, ..
-        } => {
-            anyhow::ensure!(c == code, "pairing code mismatch");
-            info!("paired with '{name}'");
-            known.add(id, name);
-            save_known_peers(&known)?;
-            Ok(None)
-        }
-        Message::PairRejected { reason } => anyhow::bail!("pairing rejected: {reason}"),
-        session_msg @ (Message::FileTransferStatus { .. }
-        | Message::ClipboardSync { .. }
-        | Message::InputEvent(_)
-        | Message::EdgeCrossed { .. }
-        | Message::TopologySync { .. }
-        | Message::ReturnControl { .. }
-        | Message::Ping) => {
-            info!(
-                "peer '{}' ({}) already has us paired; auto-trusting peer",
-                peer.name, peer.id
-            );
-            known.add(peer.id.clone(), peer.name.clone());
-            let _ = save_known_peers(&known);
-            Ok(Some(session_msg))
-        }
-        other => anyhow::bail!("expected PairAccepted/Rejected, got {other:?}"),
     }
 }
 
@@ -1188,17 +1093,19 @@ pub async fn connect_to(
     info!("connecting to {addr}  (screen {screen_width}×{screen_height})");
     let mut transport = connect(addr).await?;
 
-    negotiate_tls(&mut transport, addr, &ipc_state).await?;
+    crate::session::client_tls(&mut transport, &local_name).await?;
     let peer =
         exchange_identity(&mut transport, &local_name, &local_id, &local_display_name).await?;
-    let initial_msg = perform_pairing(
+    let _session = crate::session::authenticate(
         &mut transport,
-        &peer,
-        &local_name,
-        &local_id,
-        &local_display_name,
+        &peer.id,
+        &peer.display_name,
+        addr,
+        &ipc_state,
     )
     .await?;
+    ipc_state.lock().unwrap().tls_active = true;
+    let initial_msg = None;
     register_peer_in_ipc_and_config(&ipc_state, addr, &peer);
 
     let _conn_guard = PeerConnectedGuard {

@@ -104,8 +104,7 @@ fn register_or_update_discovered_peer(
     state: &mut crate::ipc_server::AgentState,
 ) {
     let known_store = crate::session::load_known_peers().unwrap_or_default();
-    let is_paired =
-        known_store.contains(&peer.id) || known_store.peers.iter().any(|p| p.name == peer.name);
+    let is_paired = known_store.contains(&peer.id);
 
     if let Some(existing) = state
         .peers

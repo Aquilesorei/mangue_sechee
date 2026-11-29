@@ -5,8 +5,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tracing::{info, warn};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AgentState {
+    pub sessions: crate::session::Sessions,
     pub local_name: String,
     pub local_display_name: String,
     pub connected_to: Option<String>,
@@ -28,6 +29,7 @@ pub struct AgentState {
 impl Default for AgentState {
     fn default() -> Self {
         Self {
+            sessions: Default::default(),
             local_name: String::new(),
             local_display_name: String::new(),
             connected_to: None,
@@ -101,6 +103,10 @@ async fn handle_client(
     connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stream.peer_cred()?.uid() == unsafe { libc::getuid() },
+        "IPC user mismatch"
+    );
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = lines.next_line().await? {
@@ -124,9 +130,24 @@ fn handle_command(
     broadcast_tx: &tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> AgentEvent {
     match cmd {
+        GuiCommand::DecidePairing { request, approve } => {
+            match state.lock().unwrap().sessions.decide(&request, approve) {
+                Ok(()) => AgentEvent::Ok,
+                Err(e) => AgentEvent::Error {
+                    message: e.to_string(),
+                },
+            }
+        }
         GuiCommand::GetStatus => {
             let s = state.lock().unwrap();
             AgentEvent::Status {
+                pending_pairings: s
+                    .sessions
+                    .pending
+                    .values()
+                    .filter(|p| p.waiting())
+                    .map(|p| p.info.clone())
+                    .collect(),
                 local_name: s.local_name.clone(),
                 local_display_name: s.local_display_name.clone(),
                 connected_to: s.connected_to.clone(),
@@ -176,16 +197,10 @@ fn handle_command(
                 .send(manguesechee_core::protocol::Message::FileTransferStatus { enabled });
             AgentEvent::Ok
         }
-        GuiCommand::SetTls { enabled } => {
-            info!("IPC: set TLS = {enabled}");
-            let mut s = state.lock().unwrap();
-            s.tls_enabled = enabled;
-            if let Ok(mut cfg) = manguesechee_core::config::load() {
-                cfg.network.tls = enabled;
-                let _ = manguesechee_core::config::save(&cfg);
-            }
-            AgentEvent::Ok
-        }
+        GuiCommand::SetTls { enabled: true } => AgentEvent::Ok,
+        GuiCommand::SetTls { enabled: false } => AgentEvent::Error {
+            message: "TLS is required".into(),
+        },
         GuiCommand::SetCursorLock { locked } => {
             info!("IPC: set cursor lock = {locked}");
             let mut s = state.lock().unwrap();
@@ -235,13 +250,18 @@ fn handle_command(
         GuiCommand::ForgetPeer { address } => {
             info!("IPC: forget peer at {address}");
             let mut s = state.lock().unwrap();
+            let ids = match s.sessions.forget(&address) {
+                Ok(ids) => ids,
+                Err(e) => {
+                    return AgentEvent::Error {
+                        message: e.to_string(),
+                    }
+                }
+            };
             s.peers.retain(|p| p.address != address);
-            if let Ok(mut known) = crate::session::load_known_peers() {
-                known.peers.retain(|p| p.name != address && p.id != address);
-                let _ = crate::session::save_known_peers(&known);
-            }
             if let Ok(mut cfg) = manguesechee_core::config::load() {
-                cfg.peers.retain(|p| p.address.as_deref() != Some(&address));
+                cfg.peers
+                    .retain(|p| p.address.as_deref() != Some(&address) && !ids.contains(&p.id));
                 let _ = manguesechee_core::config::save(&cfg);
             }
             AgentEvent::Ok

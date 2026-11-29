@@ -126,7 +126,8 @@ export component SettingsView inherits ScrollView {
                     spacing: 10px;
                     Text { text: "TLS Encryption:"; width: 140px; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
                     Switch {
-                        text: root.setting-tls ? "Enabled (Encrypted)" : "Disabled (Unencrypted)";
+                        enabled: false;
+                        text: "Required (TLS 1.3)";
                         checked <=> root.setting-tls;
                         toggled => { root.toggle-tls(self.checked); }
                     }
