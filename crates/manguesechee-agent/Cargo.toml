@@ -25,3 +25,4 @@ arboard = { workspace = true }
 libc    = { workspace = true }
 
 tempfile = "3"
+rustix = {version="1", features=["fs"]}

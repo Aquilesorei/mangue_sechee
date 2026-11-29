@@ -320,6 +320,7 @@ fn spawn_capture_workers(
 }
 
 fn spawn_inbound_receiver(
+    responses: mpsc::Sender<Message>,
     mut receiver: TcpReceiver,
     initial_msg: Option<Message>,
     addr: String,
@@ -363,13 +364,16 @@ fn spawn_inbound_receiver(
                     is_background,
                 }) => {
                     if state_for_recv.lock().unwrap().file_transfer_enabled {
-                        file_receiver.handle_offer(
+                        if let Err(e) = file_receiver.handle_offer(
                             transfer_id,
                             files,
                             total_size,
                             is_background,
                             &state_for_recv,
-                        );
+                        ) {
+                            warn!("file offer rejected: {e}");
+                            break;
+                        }
                     } else {
                         warn!("incoming file transfer offer {transfer_id} ignored — file transfer disabled");
                     }
@@ -381,16 +385,29 @@ fn spawn_inbound_receiver(
                     data,
                     is_last_chunk: _,
                 }) => {
-                    file_receiver.handle_chunk(
+                    if let Err(e) = file_receiver.handle_chunk(
                         &transfer_id,
                         file_index,
                         offset,
                         &data,
                         &state_for_recv,
-                    );
+                    ) {
+                        warn!("file chunk rejected: {e}");
+                        break;
+                    }
                 }
                 Ok(Message::FileTransferDone { transfer_id }) => {
-                    file_receiver.handle_done(&transfer_id, &state_for_recv);
+                    if let Err(e) = file_receiver.handle_done(&transfer_id, &state_for_recv) {
+                        warn!("file completion failed: {e}");
+                        break;
+                    }
+                    if responses
+                        .send(Message::FileReceived { transfer_id })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
                 Ok(Message::ClipboardSync { text }) => {
                     info!("← ClipboardSync from server ({} bytes)", text.len());
@@ -1138,6 +1155,7 @@ pub async fn connect_to(
     }
 
     let mut inbound_rx = spawn_inbound_receiver(
+        clip_tx_for_keys.clone(),
         receiver,
         initial_msg,
         addr.to_string(),

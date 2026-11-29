@@ -232,12 +232,13 @@ fn register_peer_and_auto_connect(
 
 fn spawn_outbound_sender(
     mut sender: TcpSender,
+    mut acks: tokio::sync::mpsc::Receiver<String>,
     mut out_rx: tokio::sync::mpsc::Receiver<Message>,
     mut broadcast_rx: tokio::sync::broadcast::Receiver<Message>,
     peer_target_addr: String,
     ipc_state: crate::ipc_server::SharedState,
     peer_files_enabled: Arc<AtomicBool>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -259,7 +260,7 @@ fn spawn_outbound_sender(
 
                                     if total_size <= fast_limit {
                                         let tid = uuid::Uuid::new_v4().to_string();
-                                        if let Err(e) = crate::file_transfer::send_fast_transfer(tid, files, disk_paths, total_size, &mut sender, &ipc_state).await {
+                                        if let Err(e) = crate::file_transfer::send_fast_transfer(tid, files, disk_paths, total_size, &mut sender, &mut acks, &ipc_state).await {
                                             warn!("send fast file transfer failed: {e}");
                                         }
                                     } else if total_size <= bg_limit {
@@ -292,10 +293,11 @@ fn spawn_outbound_sender(
                 }
             }
         }
-    });
+    })
 }
 
 struct ServerLoopContext<'a> {
+    acks: tokio::sync::mpsc::Sender<String>,
     edge: &'a mut EdgeDetector,
     devices: &'a mut VirtualDevices,
     has_control: &'a mut bool,
@@ -395,7 +397,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
                     total_size,
                     is_background,
                     ctx.ipc_state,
-                );
+                )?;
             } else {
                 warn!(
                     "incoming file transfer offer {transfer_id} ignored — file transfer disabled"
@@ -410,14 +412,23 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
             data,
             is_last_chunk: _,
         } => {
-            ctx.file_receiver
-                .handle_chunk(&transfer_id, file_index, offset, &data, ctx.ipc_state);
+            ctx.file_receiver.handle_chunk(
+                &transfer_id,
+                file_index,
+                offset,
+                &data,
+                ctx.ipc_state,
+            )?;
         }
 
         Message::FileTransferDone { transfer_id } => {
-            ctx.file_receiver.handle_done(&transfer_id, ctx.ipc_state);
+            ctx.file_receiver.handle_done(&transfer_id, ctx.ipc_state)?;
+            ctx.out_tx.try_send(Message::FileReceived { transfer_id })?;
         }
 
+        Message::FileReceived { transfer_id } => {
+            ctx.acks.try_send(transfer_id)?;
+        }
         Message::ClipboardSync { text } => {
             info!("← ClipboardSync ({} bytes)", text.len());
             if ctx.clipboard_enabled {
@@ -604,8 +615,10 @@ async fn handle(
     }
 
     let broadcast_rx = broadcast_tx.subscribe();
-    spawn_outbound_sender(
+    let (acks, ack_rx) = tokio::sync::mpsc::channel(1);
+    let outbound = spawn_outbound_sender(
         sender,
+        ack_rx,
         out_rx,
         broadcast_rx,
         peer_target_addr,
@@ -619,6 +632,7 @@ async fn handle(
     let peer_ip = peer_addr.ip().to_string();
 
     let loop_ctx = ServerLoopContext {
+        acks,
         edge: &mut edge,
         devices: &mut devices,
         has_control: &mut has_control,
@@ -633,7 +647,9 @@ async fn handle(
         clipboard_enabled,
     };
 
-    run_server_event_loop(receiver, initial_msg, loop_ctx).await?;
+    let result = run_server_event_loop(receiver, initial_msg, loop_ctx).await;
+    outbound.abort();
+    result?;
 
     devices.release_all();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
