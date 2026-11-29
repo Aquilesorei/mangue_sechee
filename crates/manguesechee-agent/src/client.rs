@@ -443,7 +443,7 @@ pub async fn connect_to(
         local_port,
     )
     .await?;
-    let _session = crate::session::authenticate(
+    let session = crate::session::authenticate(
         &mut transport,
         &peer.id,
         &peer.display_name,
@@ -451,6 +451,9 @@ pub async fn connect_to(
         &ipc_state,
     )
     .await?;
+    let (peer_files_enabled, mut broadcasts) = session
+        .exchange_file_status(&mut transport, &broadcast_tx)
+        .await?;
     ipc_state.lock().unwrap().tls_active = true;
     let initial_msg = None;
     register_peer_in_ipc_and_config(&ipc_state, addr, &peer);
@@ -462,22 +465,6 @@ pub async fn connect_to(
 
     let (mut sender, receiver) = transport.into_split();
 
-    let initial_files_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
-    let _ = sender
-        .send(&Message::FileTransferStatus {
-            enabled: initial_files_allowed,
-        })
-        .await;
-    let peer_files_enabled = ipc_state
-        .lock()
-        .unwrap()
-        .sessions
-        .live
-        .get(&_session.1)
-        .ok_or_else(|| anyhow::anyhow!("session closed"))?
-        .files_enabled
-        .clone();
-
     let (routed_tx, mut routed_rx) = mpsc::channel(512);
     let router = ipc_state
         .lock()
@@ -488,7 +475,7 @@ pub async fn connect_to(
     router.send(crate::routing::Command::Register {
         id: peer.id.clone(),
         address: addr.into(),
-        session: _session.1,
+        session: session.1,
         writer: routed_tx,
     })?;
     let (clip_tx, mut clips) = mpsc::channel(16);
@@ -501,7 +488,6 @@ pub async fn connect_to(
         ipc_state.clone(),
         peer_files_enabled.clone(),
     );
-    let mut broadcasts = broadcast_tx.subscribe();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(3));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut missed = 0;
@@ -520,7 +506,7 @@ pub async fn connect_to(
                     Some(InboundSignal::ReturnControl(edge, ratio)) => {
                         router.send(crate::routing::Command::Returned {
                             id: peer.id.clone(),
-                            session: _session.1,
+                            session: session.1,
                             edge,
                             ratio,
                         })?;
@@ -588,7 +574,7 @@ pub async fn connect_to(
     }.await;
     let _ = router.send(crate::routing::Command::Closed {
         id: peer.id,
-        session: _session.1,
+        session: session.1,
     });
     result
 }

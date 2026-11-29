@@ -608,7 +608,7 @@ async fn handle(
     };
 
     let address = SocketAddr::new(peer_addr.ip(), peer.port).to_string();
-    let _session = crate::session::authenticate(
+    let session = crate::session::authenticate(
         &mut transport,
         &peer.id,
         &peer.display_name,
@@ -616,6 +616,9 @@ async fn handle(
         &ipc_state,
     )
     .await?;
+    let (peer_files_enabled, broadcast_rx) = session
+        .exchange_file_status(&mut transport, &broadcast_tx)
+        .await?;
     let initial_msg = None;
     ipc_state.lock().unwrap().tls_active = true;
     let peer_target_addr =
@@ -636,22 +639,8 @@ async fn handle(
     );
 
     let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Message>(16);
-    let initial_files_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
-    let _ = out_tx.try_send(Message::FileTransferStatus {
-        enabled: initial_files_allowed,
-    });
-    let peer_files_enabled = ipc_state
-        .lock()
-        .unwrap()
-        .sessions
-        .live
-        .get(&_session.1)
-        .ok_or_else(|| anyhow::anyhow!("session closed"))?
-        .files_enabled
-        .clone();
 
     clipboard::spawn_watcher(out_tx.clone(), ipc_state.clone());
-    let broadcast_rx = broadcast_tx.subscribe();
     let (acks, ack_rx) = tokio::sync::mpsc::channel(1);
     let outbound = spawn_outbound_sender(
         sender,

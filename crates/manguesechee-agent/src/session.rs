@@ -156,6 +156,42 @@ impl Drop for PendingGuard {
 }
 
 pub struct SessionGuard(pub SharedState, pub [u8; 32]);
+impl SessionGuard {
+    pub async fn exchange_file_status(
+        &self,
+        transport: &mut TcpTransport,
+        updates: &tokio::sync::broadcast::Sender<Message>,
+    ) -> anyhow::Result<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        tokio::sync::broadcast::Receiver<Message>,
+    )> {
+        let (enabled, remote_flag, changes) = {
+            let state = self.0.lock().unwrap();
+            let connection = state
+                .sessions
+                .live
+                .get(&self.1)
+                .context("control session closed")?;
+            (
+                state.file_transfer_enabled,
+                connection.files_enabled.clone(),
+                updates.subscribe(),
+            )
+        };
+        // Both peers have registered the authenticated control session before offering files.
+        transport
+            .send(&Message::FileTransferStatus { enabled })
+            .await?;
+        let Message::FileTransferStatus { enabled } =
+            tokio::time::timeout(Duration::from_secs(10), transport.receive()).await??
+        else {
+            anyhow::bail!("expected initial file transfer status");
+        };
+        remote_flag.store(enabled, std::sync::atomic::Ordering::SeqCst);
+        Ok((remote_flag, changes))
+    }
+}
+
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.0.lock().unwrap().sessions.live.remove(&self.1);
@@ -380,8 +416,16 @@ mod tests {
         let right = device(b.path());
         let left = device(a.path());
         let (l, r) = connect(a.path(), b.path(), left.clone(), right.clone()).await?;
-        let (mut transport, _lg) = l.await??;
-        let (_remote, _rg) = r.await??;
+        let (mut transport, local_session) = l.await??;
+        let (mut remote, remote_session) = r.await??;
+        right.lock().unwrap().file_transfer_enabled = false;
+        let (updates, _) = tokio::sync::broadcast::channel(8);
+        let ((right_files, _), (left_files, _)) = tokio::try_join!(
+            local_session.exchange_file_status(&mut transport, &updates),
+            remote_session.exchange_file_status(&mut remote, &updates),
+        )?;
+        assert!(!right_files.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(left_files.load(std::sync::atomic::Ordering::SeqCst));
         right.lock().unwrap().sessions.forget("left:24800")?;
         assert!(
             tokio::time::timeout(Duration::from_secs(2), transport.receive())
