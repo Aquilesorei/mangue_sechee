@@ -117,7 +117,6 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&ipc_state),
         broadcast_tx.clone(),
         connect_rx,
-        connect_tx.clone(),
     );
 
     if cfg.input.enabled {
@@ -255,13 +254,15 @@ fn build_initial_peers(
         .iter()
         .filter_map(|p| {
             p.address.as_ref().map(|addr| {
+                let address = manguesechee_network::connection::normalize_address(addr)
+                    .unwrap_or_else(|_| addr.clone());
                 let is_paired = known.contains(&p.id);
                 let (gx, gy) = p.coordinates();
                 let disp = p.effective_display_name();
                 manguesechee_core::ipc::PeerInfo {
                     name: p.id.clone(),
                     display_name: disp,
-                    address: addr.clone(),
+                    address,
                     paired: is_paired,
                     connected: false,
                     position: p.position.clone(),
@@ -310,14 +311,20 @@ fn spawn_connect_manager(
     state: ipc_server::SharedState,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
     mut connect_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
-    connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
 ) {
     tokio::spawn(async move {
-        while let Some(addr) = connect_rx.recv().await {
+        while let Some(address) = connect_rx.recv().await {
+            let addr = match manguesechee_network::connection::normalize_address(&address) {
+                Ok(addr) => addr,
+                Err(e) => {
+                    tracing::warn!("skipping invalid peer address {address}: {e}");
+                    continue;
+                }
+            };
             {
                 let mut s = state.lock().unwrap();
                 if s.disconnect_requested || !s.attempts.insert(addr.clone()) {
-                    info!("already connected or connecting to {addr} — skipping duplicate connect");
+                    tracing::debug!("ignoring duplicate connection request to {addr}");
                     continue;
                 }
             }
@@ -325,37 +332,39 @@ fn spawn_connect_manager(
             let ident = identity.clone();
             let state = Arc::clone(&state);
             let b_tx = broadcast_tx.clone();
-            let retry_tx = connect_tx.clone();
-            info!("Starting controller connection to {addr}");
-
             tokio::spawn(async move {
-                if let Err(e) = client::connect_to(
-                    &addr,
-                    ident.name,
-                    ident.id,
-                    ident.display_name,
-                    local_port,
-                    Arc::clone(&state),
-                    b_tx,
-                )
-                .await
-                {
-                    tracing::error!("controller session to {addr} failed: {e:#}");
-                    state.lock().unwrap().last_error =
-                        Some(format!("Connection to {addr} failed: {e}"));
-                }
-                state.lock().unwrap().attempts.remove(&addr);
-
-                // If still configured in peers, and disconnect wasn't explicitly requested, retry after 3 seconds
-                let should_retry = {
+                let should_retry = || {
                     let s = state.lock().unwrap();
                     !s.disconnect_requested && s.peers.iter().any(|p| p.address == addr)
                 };
-                if should_retry {
+                loop {
+                    info!("Starting controller connection to {addr}");
+                    if let Err(e) = client::connect_to(
+                        &addr,
+                        ident.name.clone(),
+                        ident.id.clone(),
+                        ident.display_name.clone(),
+                        local_port,
+                        Arc::clone(&state),
+                        b_tx.clone(),
+                    )
+                    .await
+                    {
+                        tracing::error!("controller session to {addr} failed: {e:#}");
+                        state.lock().unwrap().last_error =
+                            Some(format!("Connection to {addr} failed: {e}"));
+                    }
+
+                    if !should_retry() {
+                        break;
+                    }
                     info!("will retry controller connection to {addr} in 3 seconds…");
                     tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-                    let _ = retry_tx.send(addr);
+                    if !should_retry() {
+                        break;
+                    }
                 }
+                state.lock().unwrap().attempts.remove(&addr);
             });
         }
     });

@@ -258,6 +258,14 @@ fn handle_command(
             }
         }
         GuiCommand::Connect { address } => {
+            let address = match manguesechee_network::connection::normalize_address(&address) {
+                Ok(address) => address,
+                Err(e) => {
+                    return AgentEvent::Error {
+                        message: e.to_string(),
+                    }
+                }
+            };
             info!("IPC: connect requested to {address}");
             let mut s = state.lock().unwrap();
             s.last_error = None;

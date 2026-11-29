@@ -103,6 +103,7 @@ fn upgrade_pair_transfer_disconnect() -> Result<()> {
     rcfg.network.discovery = false;
     rcfg.network.tls = false;
     rcfg.input.enabled = false;
+    rcfg.device.id = "old-peer".into();
     let remote = Device::start(&b, &rcfg)?;
     let mut cfg = Config::default();
     cfg.network.discovery = false;
@@ -111,13 +112,24 @@ fn upgrade_pair_transfer_disconnect() -> Result<()> {
     cfg.input.mouse_device = Some(a.join("fake-mouse").display().to_string());
     cfg.input.keyboard_device = Some(a.join("fake-keyboard").display().to_string());
     let addr = format!("127.0.0.1:{}", rcfg.network.port);
+    let legacy_addr = "fe80::1:24800".to_owned();
     cfg.peers.push(PeerConfig::with_coords(
         "old-peer",
-        Some(addr.clone()),
+        Some(legacy_addr.clone()),
         2,
         1,
     ));
     let local = Device::start(&a, &cfg)?;
+    assert!(matches!(
+        local.request(&GuiCommand::Connect { address: legacy_addr })?,
+        AgentEvent::Error { message } if message.contains("invalid peer address")
+    ));
+    assert!(matches!(
+        local.request(&GuiCommand::Connect {
+            address: addr.clone()
+        })?,
+        AgentEvent::Ok
+    ));
     let lp = wait_for(|| local.pending())?;
     let rp = wait_for(|| remote.pending())?;
     assert_eq!(lp.code, rp.code);
@@ -139,6 +151,14 @@ fn upgrade_pair_transfer_disconnect() -> Result<()> {
             Some(())
         }
         _ => None,
+    })?;
+    let path = a.join("config/manguesechee/config.toml");
+    wait_for(|| {
+        let saved: Config = toml::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+        (saved.peers.len() == 1
+            && saved.peers[0].address.as_deref() == Some(&addr)
+            && saved.peers[0].coordinates() == (2, 1))
+            .then_some(())
     })?;
     let source = a.join("folder");
     fs::create_dir_all(source.join("nested/empty-dir"))?;

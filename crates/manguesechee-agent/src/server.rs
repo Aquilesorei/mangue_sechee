@@ -185,24 +185,22 @@ async fn negotiate_tls_and_identity(
 }
 
 fn register_peer_and_auto_connect(
-    peer_addr: SocketAddr,
-    port: u16,
+    peer_target_addr: &str,
     peer: &PeerIdentity,
     ipc_state: &crate::ipc_server::SharedState,
     connect_tx: &tokio::sync::mpsc::UnboundedSender<String>,
-) -> String {
-    let peer_ip = peer_addr.ip().to_string();
-    let peer_target_addr = format!("{peer_ip}:{port}");
-
+) {
     let existing_pos = {
         let mut s = ipc_state.lock().unwrap();
-        if let Some(existing) = s.peers.iter_mut().find(|p| p.address == peer_target_addr) {
+        if let Some(existing) = s
+            .peers
+            .iter_mut()
+            .find(|p| p.address == peer_target_addr || (!p.connected && p.name == peer.id))
+        {
+            existing.address = peer_target_addr.to_owned();
             existing.paired = true;
             if !manguesechee_core::names::is_raw_uuid(&peer.display_name) {
                 existing.display_name = peer.display_name.clone();
-            }
-            if !existing.address.contains(':') {
-                existing.address = peer_target_addr.clone();
             }
             existing.position.clone()
         } else {
@@ -211,7 +209,7 @@ fn register_peer_and_auto_connect(
                 .and_then(|cfg| {
                     cfg.peers
                         .iter()
-                        .find(|p| p.address.as_ref() == Some(&peer_target_addr) || p.id == peer.id)
+                        .find(|p| p.address.as_deref() == Some(peer_target_addr) || p.id == peer.id)
                         .map(|p| p.position.clone())
                 })
                 .unwrap_or_else(|| "right".to_string());
@@ -219,7 +217,7 @@ fn register_peer_and_auto_connect(
             s.peers.push(
                 manguesechee_core::ipc::PeerInfo::new(
                     peer.name.clone(),
-                    peer_target_addr.clone(),
+                    peer_target_addr.to_owned(),
                     true,
                     false,
                     pos.clone(),
@@ -231,15 +229,22 @@ fn register_peer_and_auto_connect(
     };
 
     if let Ok(mut cfg) = manguesechee_core::config::load() {
-        if !cfg
+        if let Some(saved) = cfg.peers.iter_mut().find(|p| p.id == peer.id) {
+            if saved.address.as_deref().is_none_or(|addr| {
+                manguesechee_network::connection::normalize_address(addr).is_err()
+            }) {
+                saved.address = Some(peer_target_addr.to_owned());
+                let _ = manguesechee_core::config::save(&cfg);
+            }
+        } else if !cfg
             .peers
             .iter()
-            .any(|p| p.address.as_ref() == Some(&peer_target_addr))
+            .any(|p| p.address.as_deref() == Some(peer_target_addr))
         {
             cfg.peers.push(
                 manguesechee_core::config::PeerConfig::new(
                     peer.id.clone(),
-                    Some(peer_target_addr.clone()),
+                    Some(peer_target_addr.to_owned()),
                     existing_pos,
                 )
                 .with_display_name(Some(peer.display_name.clone())),
@@ -252,15 +257,13 @@ fn register_peer_and_auto_connect(
                 .lock()
                 .unwrap()
                 .attempts
-                .contains(&peer_target_addr);
+                .contains(peer_target_addr);
             if !already_connected {
                 info!("Bidirectional auto-connect: initiating reverse controller connection to {peer_target_addr}");
-                let _ = connect_tx.send(peer_target_addr.clone());
+                let _ = connect_tx.send(peer_target_addr.to_owned());
             }
         }
     }
-
-    peer_target_addr
 }
 
 fn spawn_outbound_sender(
@@ -607,7 +610,13 @@ async fn handle(
         return Ok(());
     };
 
-    let address = SocketAddr::new(peer_addr.ip(), peer.port).to_string();
+    anyhow::ensure!(peer.port != 0, "peer advertised port zero");
+    let mut endpoint = peer_addr;
+    if endpoint.ip().to_canonical() != endpoint.ip() {
+        endpoint.set_ip(endpoint.ip().to_canonical());
+    }
+    endpoint.set_port(peer.port);
+    let address = endpoint.to_string();
     let session = crate::session::authenticate(
         &mut transport,
         &peer.id,
@@ -621,8 +630,7 @@ async fn handle(
         .await?;
     let initial_msg = None;
     ipc_state.lock().unwrap().tls_active = true;
-    let peer_target_addr =
-        register_peer_and_auto_connect(peer_addr, peer.port, &peer, &ipc_state, &connect_tx);
+    register_peer_and_auto_connect(&address, &peer, &ipc_state, &connect_tx);
 
     let (sender, receiver) = transport.into_split();
     let mut devices = VirtualDevices::new()?;
@@ -648,7 +656,7 @@ async fn handle(
         ack_rx,
         out_rx,
         broadcast_rx,
-        peer_target_addr,
+        address.clone(),
         Arc::clone(&ipc_state),
         Arc::clone(&peer_files_enabled),
     );
