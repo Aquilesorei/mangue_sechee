@@ -159,7 +159,7 @@ if [[ -f "$REPO_ROOT/dist/99-manguesechee.rules" ]]; then
 fi
 
 # Ensure /dev/uinput is immediately writable without requiring logout/reboot
-$SUDO_CMD chmod 0666 /dev/uinput 2>/dev/null || true
+$SUDO_CMD chmod 0660 /dev/uinput 2>/dev/null || true
 if [[ -n "$TARGET_USER" ]]; then
     $SUDO_CMD setfacl -m u:"$TARGET_USER":rw /dev/uinput 2>/dev/null || true
     for dev in /dev/input/event*; do

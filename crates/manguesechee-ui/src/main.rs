@@ -364,6 +364,9 @@ fn setup_settings(window: &MainWindow) {
 
         cfg.network.discovery = w.get_setting_discovery();
         cfg.clipboard.enabled = w.get_setting_clipboard();
+        send_ipc(ipc::GuiCommand::SetClipboard {
+            enabled: cfg.clipboard.enabled,
+        });
         cfg.clipboard.files_enabled = w.get_setting_file_transfer();
         let tls_enabled = w.get_setting_tls();
         cfg.network.tls = tls_enabled;

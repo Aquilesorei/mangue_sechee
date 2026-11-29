@@ -27,6 +27,7 @@ pub struct DiscoveredPeer {
 /// arrive. The daemon runs in the background until dropped.
 pub struct Discovery {
     mdns: ServiceDaemon,
+    fullname: String,
     pub receiver: mdns_sd::Receiver<ServiceEvent>,
 }
 
@@ -41,7 +42,11 @@ impl Discovery {
         Self::register_service(&mdns, instance_name, peer_id, display_name, port)?;
         let receiver = Self::browse_services(&mdns)?;
 
-        Ok(Self { mdns, receiver })
+        Ok(Self {
+            mdns,
+            receiver,
+            fullname: format!("{instance_name}.{SERVICE_TYPE}"),
+        })
     }
 
     fn register_service(
@@ -65,7 +70,8 @@ impl Discovery {
         )
         .context("create ServiceInfo")?;
 
-        mdns.register(service).context("mDNS register")?;
+        mdns.register(service.enable_addr_auto())
+            .context("mDNS register")?;
         info!("mDNS: advertising as '{instance_name}' ({display_name}) on port {port}");
         Ok(())
     }
@@ -99,7 +105,7 @@ impl Discovery {
         .context("create ServiceInfo for display_name update")?;
 
         self.mdns
-            .register(service)
+            .register(service.enable_addr_auto())
             .context("update mDNS display_name")?;
         info!("mDNS: re-advertised as '{instance_name}' with negotiated display name '{new_display_name}'");
         Ok(())
@@ -152,6 +158,8 @@ impl Discovery {
 
 impl Drop for Discovery {
     fn drop(&mut self) {
+        let _ = self.mdns.stop_browse(SERVICE_TYPE);
+        let _ = self.mdns.unregister(&self.fullname);
         if let Err(e) = self.mdns.shutdown() {
             warn!("mDNS shutdown error: {e}");
         }

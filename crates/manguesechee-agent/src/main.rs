@@ -78,6 +78,8 @@ async fn main() -> anyhow::Result<()> {
             local_name: identity.name.clone(),
             local_display_name: identity.display_name.clone(),
             discovery: cfg.network.discovery,
+            discovery_changes: tokio::sync::watch::channel(cfg.network.discovery).0,
+            clipboard_enabled: cfg.clipboard.enabled,
             file_transfer_enabled: cfg.clipboard.files_enabled,
             tls_enabled: true,
             peers: initial_peers,

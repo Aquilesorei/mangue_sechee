@@ -347,17 +347,29 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
     }
 }
 
+pub fn read_if_enabled(
+    state: &crate::ipc_server::SharedState,
+    read: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let enabled = state.lock().unwrap().clipboard_enabled;
+    if enabled {
+        read()
+    } else {
+        None
+    }
+}
+
 /// Spawn a continuous background watcher that monitors local clipboard changes
 /// and sends `Message::ClipboardSync` over `tx`. Automatically stops when `tx` is closed.
-pub fn spawn_watcher(tx: mpsc::Sender<Message>) {
+pub fn spawn_watcher(tx: mpsc::Sender<Message>, state: crate::ipc_server::SharedState) {
     std::thread::spawn(move || {
         // Initialize last_seen with current clipboard content to prevent spurious startup sync
-        if let Some(initial) = get_text() {
+        if let Some(initial) = read_if_enabled(&state, get_text) {
             mark_synced(&initial);
         }
 
-        loop {
-            if let Some(current) = get_text() {
+        while !tx.is_closed() {
+            if let Some(current) = read_if_enabled(&state, get_text) {
                 if !current.is_empty()
                     && current.len() <= MAX_CLIPBOARD_BYTES
                     && !is_already_synced(&current)
@@ -400,6 +412,12 @@ pub fn get_text() -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn copy_with_sync_disabled_does_not_read() {
+        let state: crate::ipc_server::SharedState = Default::default();
+        state.lock().unwrap().clipboard_enabled = false;
+        assert!(read_if_enabled(&state, || panic!("clipboard read")).is_none());
+    }
     #[test]
     fn test_clipboard_rw() {
         let test_str = "manguesechee_unit_test_content";

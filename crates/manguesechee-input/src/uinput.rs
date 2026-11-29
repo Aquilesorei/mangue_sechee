@@ -45,7 +45,7 @@ impl MouseInjector {
         }
 
         let builder = VirtualDeviceBuilder::new()
-            .map_err(|e| anyhow::anyhow!("VirtualDeviceBuilder: {e} (permission denied on /dev/uinput. Ensure permissions are set via sudo ./dist/update.sh or sudo chmod 0666 /dev/uinput)"))?;
+            .map_err(|e| anyhow::anyhow!("VirtualDeviceBuilder: {e} (permission denied on /dev/uinput. Ensure permissions are set via sudo ./dist/update.sh)"))?;
 
         let device = builder
             .name("Manguesechee Virtual Mouse")
@@ -172,7 +172,7 @@ impl KeyboardInjector {
         }
 
         let builder = VirtualDeviceBuilder::new()
-            .map_err(|e| anyhow::anyhow!("VirtualDeviceBuilder: {e} (permission denied on /dev/uinput. Ensure permissions are set via sudo ./dist/update.sh or sudo chmod 0666 /dev/uinput)"))?;
+            .map_err(|e| anyhow::anyhow!("VirtualDeviceBuilder: {e} (permission denied on /dev/uinput. Ensure permissions are set via sudo ./dist/update.sh)"))?;
 
         let device = builder
             .name("Manguesechee Virtual Keyboard")

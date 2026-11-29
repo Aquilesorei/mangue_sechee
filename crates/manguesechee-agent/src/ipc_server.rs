@@ -12,6 +12,8 @@ pub struct AgentState {
     pub local_display_name: String,
     pub connected_to: Option<String>,
     pub discovery: bool,
+    pub discovery_changes: tokio::sync::watch::Sender<bool>,
+    pub clipboard_enabled: bool,
     pub file_transfer_enabled: bool,
     pub tls_enabled: bool,
     pub tls_active: bool,
@@ -34,8 +36,10 @@ impl Default for AgentState {
             local_display_name: String::new(),
             connected_to: None,
             discovery: true,
+            discovery_changes: tokio::sync::watch::channel(true).0,
+            clipboard_enabled: true,
             file_transfer_enabled: true,
-            tls_enabled: false,
+            tls_enabled: true,
             tls_active: false,
             cursor_locked: false,
             is_forwarding: false,
@@ -181,8 +185,28 @@ fn handle_command(
             let _ = broadcast_tx.send(manguesechee_core::protocol::Message::Goodbye);
             AgentEvent::Ok
         }
-        GuiCommand::SetDiscovery { enabled } => {
-            state.lock().unwrap().discovery = enabled;
+        GuiCommand::SetDiscovery { enabled } | GuiCommand::SetClipboard { enabled } => {
+            let mut s = state.lock().unwrap();
+            let discovery = matches!(cmd, GuiCommand::SetDiscovery { .. });
+            let saved = manguesechee_core::config::load().and_then(|mut cfg| {
+                if discovery {
+                    cfg.network.discovery = enabled;
+                } else {
+                    cfg.clipboard.enabled = enabled;
+                }
+                manguesechee_core::config::save(&cfg)
+            });
+            if let Err(e) = saved {
+                return AgentEvent::Error {
+                    message: e.to_string(),
+                };
+            }
+            if discovery {
+                s.discovery = enabled;
+                s.discovery_changes.send_replace(enabled);
+            } else {
+                s.clipboard_enabled = enabled;
+            }
             AgentEvent::Ok
         }
         GuiCommand::SetFileTransfer { enabled } => {

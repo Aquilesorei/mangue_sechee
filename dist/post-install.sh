@@ -64,7 +64,7 @@ mkdir -p /etc/modules-load.d
 echo "uinput" > /etc/modules-load.d/uinput.conf
 
 # Grant immediate read/write permissions
-chmod 0666 /dev/uinput 2>/dev/null || true
+chmod 0660 /dev/uinput 2>/dev/null || true
 if [[ -n "$TARGET_USER" ]]; then
     setfacl -m u:"$TARGET_USER":rw /dev/uinput 2>/dev/null || true
     for dev in /dev/input/event*; do
