@@ -22,6 +22,7 @@ mod edge;
 mod file_clipboard;
 mod file_transfer;
 mod ipc_server;
+mod routing;
 mod server;
 mod session;
 
@@ -92,6 +93,8 @@ async fn main() -> anyhow::Result<()> {
     let (broadcast_tx, _) =
         tokio::sync::broadcast::channel::<manguesechee_core::protocol::Message>(16);
 
+    let router = routing::spawn(&opts, &cfg, ipc_state.clone());
+    ipc_state.lock().unwrap().router = Some(router);
     spawn_ipc_server(
         Arc::clone(&ipc_state),
         connect_tx.clone(),
@@ -110,17 +113,20 @@ async fn main() -> anyhow::Result<()> {
 
     spawn_connect_manager(
         identity.clone(),
-        &opts,
-        &cfg,
+        opts.port,
         Arc::clone(&ipc_state),
         broadcast_tx.clone(),
         connect_rx,
         connect_tx.clone(),
     );
 
-    // Connect if --connect or config peer was specified at launch
-    if let Some(addr) = opts.peer_addr {
-        let _ = connect_tx.send(addr);
+    if cfg.input.enabled {
+        let mut addresses = std::collections::BTreeSet::new();
+        addresses.extend(opts.peer_addr);
+        addresses.extend(cfg.peers.iter().filter_map(|p| p.address.clone()));
+        for addr in addresses {
+            let _ = connect_tx.send(addr);
+        }
     }
 
     server::run(
@@ -300,36 +306,23 @@ fn spawn_discovery(
 
 fn spawn_connect_manager(
     identity: AgentIdentity,
-    opts: &Opts,
-    cfg: &config::Config,
+    local_port: u16,
     state: ipc_server::SharedState,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
     mut connect_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
 ) {
-    let mouse = opts.mouse_path.clone();
-    let kb = opts.keyboard_path.clone();
-    let w = opts.screen_width;
-    let h = opts.screen_height;
-    let deadzone = cfg.input.corner_deadzone_px;
-    let delay = cfg.input.switch_delay_ms;
-    let velocity = cfg.input.edge_velocity_threshold;
-
     tokio::spawn(async move {
         while let Some(addr) = connect_rx.recv().await {
             {
                 let mut s = state.lock().unwrap();
-                if s.connected_to.as_deref() == Some(&addr) {
+                if s.disconnect_requested || !s.attempts.insert(addr.clone()) {
                     info!("already connected or connecting to {addr} — skipping duplicate connect");
                     continue;
                 }
-                s.connected_to = Some(addr.clone());
-                s.disconnect_requested = false;
             }
 
             let ident = identity.clone();
-            let mouse = mouse.clone();
-            let kb = kb.clone();
             let state = Arc::clone(&state);
             let b_tx = broadcast_tx.clone();
             let retry_tx = connect_tx.clone();
@@ -341,13 +334,7 @@ fn spawn_connect_manager(
                     ident.name,
                     ident.id,
                     ident.display_name,
-                    mouse,
-                    kb,
-                    w,
-                    h,
-                    deadzone,
-                    delay,
-                    velocity,
+                    local_port,
                     Arc::clone(&state),
                     b_tx,
                 )
@@ -357,17 +344,12 @@ fn spawn_connect_manager(
                     state.lock().unwrap().last_error =
                         Some(format!("Connection to {addr} failed: {e}"));
                 }
-                state.lock().unwrap().connected_to = None;
+                state.lock().unwrap().attempts.remove(&addr);
 
                 // If still configured in peers, and disconnect wasn't explicitly requested, retry after 3 seconds
                 let should_retry = {
                     let s = state.lock().unwrap();
-                    !s.disconnect_requested
-                        && s.peers.iter().any(|p| {
-                            p.address == addr
-                                || addr.contains(&p.address)
-                                || p.address.contains(&addr)
-                        })
+                    !s.disconnect_requested && s.peers.iter().any(|p| p.address == addr)
                 };
                 if should_retry {
                     info!("will retry controller connection to {addr} in 3 seconds…");

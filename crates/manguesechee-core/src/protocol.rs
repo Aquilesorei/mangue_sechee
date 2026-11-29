@@ -140,6 +140,7 @@ pub enum Message {
     /// `position` specifies where the receiver screen is located relative to the sender screen.
     /// Receiver automatically sets the sender to the complementary opposite position.
     TopologySync {
+        target: String,
         position: String,
     },
 
@@ -178,6 +179,12 @@ pub enum Message {
     Goodbye,
     PairingState {
         known: bool,
+    },
+    ControlIdentity {
+        id: String,
+        name: String,
+        display_name: Option<String>,
+        port: u16,
     },
     SessionReady,
     FileSession {
