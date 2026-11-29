@@ -70,7 +70,8 @@ has_build_toolchain() {
 
 case "$FORMAT" in
   deb)
-    apt-get update -o APT::Update::Error-Mode=any
+    # APT keeps usable indexes when an unrelated repository is temporarily unreachable.
+    apt-get update
     packages=(build-essential dpkg pkg-config libxkbcommon-dev wl-clipboard xclip libnotify-bin acl ca-certificates)
     if apt-cache show libfontconfig-dev >/dev/null 2>&1; then
       packages+=(libfontconfig-dev)

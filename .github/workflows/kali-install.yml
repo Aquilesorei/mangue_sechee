@@ -27,10 +27,11 @@ jobs:
           apt-get install -y --no-install-recommends sudo git ca-certificates
           useradd --create-home kali
       - uses: actions/checkout@v4
-      - name: Build and install from the checkout
+      - name: Build and install with an unreachable third-party repository
         env:
           SUDO_USER: kali
         run: |
+          printf '%s\n' 'Types: deb' 'URIs: http://127.0.0.1:9/' 'Suites: stable' 'Components: main' > /etc/apt/sources.list.d/offline-third-party.sources
           chown -R kali "$GITHUB_WORKSPACE"
           ./dist/install.sh
           test "$(dpkg-query -W -f='${Status}' manguesechee)" = 'install ok installed'
