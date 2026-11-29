@@ -443,7 +443,7 @@ pub async fn connect_to(
         local_port,
     )
     .await?;
-    let _session = crate::session::authenticate(
+    let session = crate::session::authenticate(
         &mut transport,
         &peer.id,
         &peer.display_name,
@@ -451,6 +451,9 @@ pub async fn connect_to(
         &ipc_state,
     )
     .await?;
+    let (peer_files_enabled, mut broadcasts) = session
+        .exchange_file_status(&mut transport, &broadcast_tx)
+        .await?;
     ipc_state.lock().unwrap().tls_active = true;
     let initial_msg = None;
     register_peer_in_ipc_and_config(&ipc_state, addr, &peer);
@@ -462,14 +465,6 @@ pub async fn connect_to(
 
     let (mut sender, receiver) = transport.into_split();
 
-    let initial_files_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
-    let _ = sender
-        .send(&Message::FileTransferStatus {
-            enabled: initial_files_allowed,
-        })
-        .await;
-    let peer_files_enabled = Arc::new(AtomicBool::new(true));
-
     let (routed_tx, mut routed_rx) = mpsc::channel(512);
     let router = ipc_state
         .lock()
@@ -480,7 +475,7 @@ pub async fn connect_to(
     router.send(crate::routing::Command::Register {
         id: peer.id.clone(),
         address: addr.into(),
-        session: _session.1,
+        session: session.1,
         writer: routed_tx,
     })?;
     let (clip_tx, mut clips) = mpsc::channel(16);
@@ -493,46 +488,85 @@ pub async fn connect_to(
         ipc_state.clone(),
         peer_files_enabled.clone(),
     );
-    let mut broadcasts = broadcast_tx.subscribe();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(3));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut missed = 0;
     let result: anyhow::Result<()> = async {
         loop {
             let message = tokio::select! {
-                item=routed_rx.recv()=>match item {Some(msg)=>msg,None=>break},
-                signal=signals.recv()=>match signal {
-                    Some(InboundSignal::Pong)=>{missed=0;continue;}
-                    Some(InboundSignal::ReturnControl(edge,ratio))=>{
-                        router.send(crate::routing::Command::Returned{id:peer.id.clone(),session:_session.1,edge,ratio})?;
+                item = routed_rx.recv() => match item {
+                    Some(msg) => msg,
+                    None => break,
+                },
+                signal = signals.recv() => match signal {
+                    Some(InboundSignal::Pong) => {
+                        missed = 0;
                         continue;
                     }
-                    Some(InboundSignal::Disconnected(reason))=>{info!("session closed: {reason}");break;}
-                    None=>break,
+                    Some(InboundSignal::ReturnControl(edge, ratio)) => {
+                        router.send(crate::routing::Command::Returned {
+                            id: peer.id.clone(),
+                            session: session.1,
+                            edge,
+                            ratio,
+                        })?;
+                        continue;
+                    }
+                    Some(InboundSignal::Disconnected(reason)) => {
+                        info!("session closed: {reason}");
+                        break;
+                    }
+                    None => break,
                 },
-                _=heartbeat.tick()=>{anyhow::ensure!(missed<4,"peer heartbeat expired");missed+=1;Message::Ping}
-                item=broadcasts.recv()=>match item {
-                    Ok(Message::Goodbye)=>break,
-                    Ok(Message::TopologySync{target,..}) if target != peer.id=>continue,
-                    Ok(msg)=>msg,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,
-                    Err(_)=>break,
+                _ = heartbeat.tick() => {
+                    anyhow::ensure!(missed < 4, "peer heartbeat expired");
+                    missed += 1;
+                    Message::Ping
                 },
-                item=clips.recv()=>match item {
-                    Some(Message::ClipboardSync{text})=>{
-                        if !ipc_state.lock().unwrap().clipboard_enabled {continue;}
-                        if let Some(paths)=crate::file_clipboard::parse_clipboard_file_uris(&text) {
-                            if ipc_state.lock().unwrap().file_transfer_enabled && peer_files_enabled.load(Ordering::SeqCst) {
-                                let (files,paths,total)=crate::file_clipboard::collect_file_entries(&paths);
-                                let limit=manguesechee_core::config::load()?.clipboard.background_limit_mb;
-                                if total<=u64::from(limit)*1024*1024 {crate::file_transfer::spawn_background_sender(addr.into(),files,paths,total,ipc_state.clone());}
+                item = broadcasts.recv() => match item {
+                    Ok(Message::Goodbye) => break,
+                    Ok(Message::TopologySync { target, .. }) if target != peer.id => continue,
+                    Ok(msg) => msg,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                item = clips.recv() => match item {
+                    Some(Message::ClipboardSync { text }) => {
+                        if !ipc_state.lock().unwrap().clipboard_enabled {
+                            continue;
+                        }
+                        if let Some(paths) = crate::file_clipboard::parse_clipboard_file_uris(&text) {
+                            if ipc_state.lock().unwrap().file_transfer_enabled
+                                && peer_files_enabled.load(Ordering::SeqCst)
+                            {
+                                let (files, paths, total) = match crate::file_clipboard::collect_checked(&paths)
+                                {
+                                    Ok(batch) => batch,
+                                    Err(e) => {
+                                        warn!("file selection failed: {e}");
+                                        continue;
+                                    }
+                                };
+                                let limit = manguesechee_core::config::load()?
+                                    .clipboard
+                                    .background_limit_mb;
+                                if total <= u64::from(limit) * 1024 * 1024 {
+                                    crate::file_transfer::spawn_background_sender(
+                                        addr.into(),
+                                        files,
+                                        paths,
+                                        total,
+                                        ipc_state.clone(),
+                                    );
+                                }
                             }
                             continue;
                         }
-                        Message::ClipboardSync{text}
+                        Message::ClipboardSync { text }
                     }
-                    Some(msg)=>msg,None=>break,
-                }
+                    Some(msg) => msg,
+                    None => break,
+                },
             };
             tokio::time::timeout(Duration::from_millis(750),sender.send(&message)).await??;
         }
@@ -540,7 +574,7 @@ pub async fn connect_to(
     }.await;
     let _ = router.send(crate::routing::Command::Closed {
         id: peer.id,
-        session: _session.1,
+        session: session.1,
     });
     result
 }

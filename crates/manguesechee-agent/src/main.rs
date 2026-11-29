@@ -360,3 +360,6 @@ fn spawn_connect_manager(
         }
     });
 }
+
+#[cfg(test)]
+mod integration_tests;

@@ -66,6 +66,8 @@ The codebase is organized as an idiomatic Rust cargo workspace:
 - **Exclusive Access via `EVIOCGRAB`**: When the cursor traverses an active screen edge toward a remote machine, the controller applies `EVIOCGRAB` to the local input devices. This prevents local cursor motion or typed keystrokes from leaking into local applications while the user works remotely.
 - **Virtual Input Injection (`uinput`)**: On the controlled peer, a virtual mouse (with absolute/relative axes, wheel, and buttons) and keyboard are instantiated via `/dev/uinput`. Injected events appear identically to native physical devices in any Wayland compositor (COSMIC `cosmic-comp`, KDE `kwin_wayland`, GNOME `mutter`, `sway`, `hyprland`).
 
+The controller captures physical input once. Its router owns the active peer ID and sends events to that peer’s authenticated session. Handoff sends a release to the previous peer before routing input to the destination. Losing the active session releases the local grab.
+
 ### 3.2 2D Grid Topology & Spatial Navigation (`manguesechee-core`)
 - **Coordinate Grid**: Screens are situated on an integer Cartesian grid $(x, y)$. The primary controller sits at `(0, 0)`. Adjacent screens occupy positions such as:
   - Left: `(-1, 0)`
@@ -79,15 +81,17 @@ The codebase is organized as an idiomatic Rust cargo workspace:
 
 ### 3.3 Network Transport & Security (`manguesechee-network`)
 - **Framed TCP Protocol**: Packets are framed using a 4-byte length prefix followed by compact binary payloads serialized via `bincode`.
-- **TLS 1.3 Encryption**: All inter-machine communications can be secured using TLS 1.3 (`rustls`). Certificates are automatically provisioned and managed on first launch using `rcgen`.
-- **Mutual Verification & Pairing**: First-time connections require confirmation of a cryptographically random 6-digit numeric verification code displayed on both screens. Verified fingerprints are permanently stored in `~/.config/manguesechee/known_peers.json`. Unknown or unverified peers cannot control input devices.
+- **TLS 1.3 Encryption**: Control and file connections require TLS 1.3 (`rustls`). Certificates are automatically provisioned and managed on first launch using `rcgen`.
+- **Mutual Verification & Pairing**: First-time connections require confirmation of a six-digit code derived from the TLS handshake with a key exporter displayed on both screens. Verified fingerprints are stored until revoked in `~/.config/manguesechee/known_peers.json`. Unknown or unverified peers cannot control input devices.
 - **mDNS Auto-Discovery**: The daemon broadcasts and browses for `_manguesechee._tcp.local` using `mdns-sd`. Peer machines on the same local subnet appear automatically in the UI and CLI.
 
 ### 3.4 Clipboard & File Transfer Engine (`manguesechee-agent`)
 - **Text Clipboard**: Watches the native Wayland (`wl-clipboard` / data-control) or X11 (`xclip`) selection. When local text changes, an MD5 hash check prevents feedback loops and broadcasts the updated content to the peer.
 - **Dual-Path File Transfers**:
-  - **Inline Fast Path (≤ 15 MiB)**: Small files and images are sliced into 64 KiB chunks and multiplexed directly over the primary input channel with zero noticeable latency.
+  - **Inline Fast Path (≤ 15 MiB)**: Small files and images are sliced into 64 KiB chunks and multiplexed over the primary session.
   - **Dedicated Background Channel (> 15 MiB)**: Large archives, videos, or documents stream asynchronously across a secondary socket, ensuring high-speed bulk transfers never degrade mouse polling rates or induce cursor stutter.
+
+A dedicated file channel must present the same authenticated certificate and a ticket derived from an open control session. The receiver creates a private local staging directory, checks file sizes and offsets, and acknowledges delivery after publishing the completed selection to the clipboard.
 
 ### 3.5 Inter-Process Communication (IPC)
 - The agent daemon runs headless and listens on a dedicated Unix Domain Socket:

@@ -46,22 +46,23 @@ pub fn load_identity_in(
     local_name: &str,
 ) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     init_crypto();
-    static IDENTITY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = IDENTITY_LOCK.lock().unwrap();
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let c_path = directory.join("cert.der");
-    let k_path = directory.join("key.der");
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
 
-    if c_path.exists() && k_path.exists() {
-        let cert_bytes =
-            std::fs::read(&c_path).with_context(|| format!("read {}", c_path.display()))?;
-        std::fs::set_permissions(&k_path, std::fs::Permissions::from_mode(0o600))?;
-        let key_bytes =
-            std::fs::read(&k_path).with_context(|| format!("read {}", k_path.display()))?;
-        let cert_der = CertificateDer::from(cert_bytes);
-        let key_der = PrivateKeyDer::try_from(key_bytes)
+    let current = directory.join("identity");
+    let load = |path: &std::path::Path| -> anyhow::Result<_> {
+        let cert = std::fs::read(path.join("cert.der")).context("read TLS certificate")?;
+        let key_path = path.join("key.der");
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))?;
+        let key = PrivateKeyDer::try_from(std::fs::read(key_path)?)
             .map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
-        return Ok((vec![cert_der], key_der));
+        Ok((vec![CertificateDer::from(cert)], key))
+    };
+    if current.try_exists()? {
+        return load(&current);
+    }
+    if directory.join("cert.der").try_exists()? || directory.join("key.der").try_exists()? {
+        return load(directory);
     }
 
     info!("generating self-signed TLS certificate for '{local_name}'");
@@ -76,26 +77,24 @@ pub fn load_identity_in(
     let cert_der_vec = cert.cert.der().to_vec();
     let key_der_vec = cert.key_pair.serialize_der();
 
-    if let Some(parent) = c_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    std::fs::create_dir_all(directory)?;
+    let pending = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .prefix(".identity-")
+        .tempdir_in(directory)?;
+    for (name, bytes) in [("key.der", key_der_vec), ("cert.der", cert_der_vec)] {
+        let mut file = std::fs::File::create(pending.path().join(name))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
     }
-    std::fs::write(&c_path, &cert_der_vec)
-        .with_context(|| format!("write {}", c_path.display()))?;
-    use std::io::Write;
-    std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&k_path)?
-        .write_all(&key_der_vec)?;
-
-    let fingerprint = cert_fingerprint(&cert_der_vec);
-    info!("new TLS certificate created: fingerprint = {fingerprint}");
-
-    let cert_der = CertificateDer::from(cert_der_vec);
-    let key_der = PrivateKeyDer::try_from(key_der_vec)
-        .map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
-    Ok((vec![cert_der], key_der))
+    // Publish the certificate and key together. Concurrent startups use the winning pair.
+    if let Err(err) = std::fs::rename(pending.path(), &current) {
+        if !current.try_exists()? {
+            return Err(err.into());
+        }
+    }
+    load(&current)
 }
 
 /// Build rustls server configuration for incoming connections.

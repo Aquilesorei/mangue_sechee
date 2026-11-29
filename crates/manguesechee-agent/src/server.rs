@@ -1,5 +1,6 @@
 use manguesechee_core::events::InputEvent;
 use manguesechee_core::protocol::Message;
+#[cfg(not(test))]
 use manguesechee_input::{KeyboardInjector, MouseInjector};
 use manguesechee_network::transport::{TcpReceiver, TcpSender};
 use manguesechee_network::{wrap, TcpTransport, Transport};
@@ -20,12 +21,41 @@ struct PeerIdentity {
     display_name: String,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct FakeDevice {
+    held: Vec<InputEvent>,
+}
+
+#[cfg(test)]
+impl FakeDevice {
+    fn inject(&mut self, event: &InputEvent) -> anyhow::Result<()> {
+        self.held.push(event.clone());
+        Ok(())
+    }
+    fn release_all(&mut self) -> anyhow::Result<()> {
+        self.held.clear();
+        Ok(())
+    }
+}
+#[cfg(test)]
+type MouseInjector = FakeDevice;
+#[cfg(test)]
+type KeyboardInjector = FakeDevice;
 struct VirtualDevices {
     mouse: MouseInjector,
     keyboard: KeyboardInjector,
 }
 
 impl VirtualDevices {
+    #[cfg(test)]
+    fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            mouse: Default::default(),
+            keyboard: Default::default(),
+        })
+    }
+    #[cfg(not(test))]
     fn new() -> anyhow::Result<Self> {
         let mouse = MouseInjector::new().map_err(|e| {
             error!("failed to create virtual mouse: {e:#}");
@@ -258,7 +288,7 @@ fn spawn_outbound_sender(
                             }
                             if files_allowed {
                                 if let Some(paths) = crate::file_clipboard::parse_clipboard_file_uris(&text) {
-                                    let (files, disk_paths, total_size) = crate::file_clipboard::collect_file_entries(&paths);
+                                    let (files, disk_paths, total_size) = match crate::file_clipboard::collect_checked(&paths) {Ok(batch)=>batch,Err(e)=>{warn!("file selection failed: {e}");continue;}};
                                     let cfg_clip = manguesechee_core::config::load().map(|c| c.clipboard).unwrap_or_default();
                                     let fast_limit = (cfg_clip.fast_limit_mb as u64) * 1024 * 1024;
                                     let bg_limit = (cfg_clip.background_limit_mb as u64) * 1024 * 1024;
@@ -578,7 +608,7 @@ async fn handle(
     };
 
     let address = SocketAddr::new(peer_addr.ip(), peer.port).to_string();
-    let _session = crate::session::authenticate(
+    let session = crate::session::authenticate(
         &mut transport,
         &peer.id,
         &peer.display_name,
@@ -586,6 +616,9 @@ async fn handle(
         &ipc_state,
     )
     .await?;
+    let (peer_files_enabled, broadcast_rx) = session
+        .exchange_file_status(&mut transport, &broadcast_tx)
+        .await?;
     let initial_msg = None;
     ipc_state.lock().unwrap().tls_active = true;
     let peer_target_addr =
@@ -606,14 +639,8 @@ async fn handle(
     );
 
     let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Message>(16);
-    let initial_files_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
-    let _ = out_tx.try_send(Message::FileTransferStatus {
-        enabled: initial_files_allowed,
-    });
-    let peer_files_enabled = Arc::new(AtomicBool::new(true));
 
     clipboard::spawn_watcher(out_tx.clone(), ipc_state.clone());
-    let broadcast_rx = broadcast_tx.subscribe();
     let (acks, ack_rx) = tokio::sync::mpsc::channel(1);
     let outbound = spawn_outbound_sender(
         sender,

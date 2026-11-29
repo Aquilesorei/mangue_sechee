@@ -60,6 +60,14 @@ On first launch, Manguesechee displays a setup wizard:
 2. **Configure Primary Peer**: Enter the target peer IP:port or leave blank to use automatic mDNS LAN discovery.
 3. **Select Initial Layout**: Specify whether the peer screen sits to the Right, Left, Above, or Below.
 
+### Pairing and upgrades
+
+Install the updated agent on both machines. Open the GUI and connect to the peer. Compare the six-digit codes on both devices, then approve the matching request on each within two minutes. A daemon can remain unattended after the first pairing.
+
+On a headless device, `manguesechee-cli pairings` lists request IDs, codes, and device names. Run `manguesechee-cli approve <request>` or `manguesechee-cli reject <request>` locally. To revoke a device and close its control and file connections, run `manguesechee-cli forget <address>`.
+
+During an upgrade, existing addresses and screen positions are retained. Both agents require fresh approval for legacy pairings. A certificate change requires forgetting the previous pairing and comparing a fresh code. Control and file traffic always require TLS 1.3, including when an older config contains `tls = false`.
+
 ### 2.2 2D Screen Topology Layout
 Navigate to the **Topology** tab:
 - **Visual Canvas**: Displays a 5×3 spatial grid with your machine centered at `(0, 0)`.
@@ -172,10 +180,10 @@ manguesechee-cli resistance 150
 
 ### 3.6 File Transfers
 ```sh
-# Stage a local file for immediate transfer to the connected peer
+# Send a local file and wait for the receiving agent
 manguesechee-cli send-file ~/Documents/presentation.pdf
 ```
-*Files are staged in the clipboard with `text/uri-list` and streamed over TLS. On the remote computer, press `Ctrl+V` in your file manager (Nautilus, Dolphin, COSMIC Files) to paste the file.*
+With a connected peer, the CLI reports **Sending** and waits for **Received**. Receipt means the peer finished writing the files and published them to its clipboard. Press Ctrl+V in the remote file manager to paste them. Without a connected peer the CLI can stage the file on the local clipboard through `wl-copy` or `xclip`. Local staging errors and failed deliveries return a nonzero exit status.
 
 ### 3.7 Daemon Lifecycle
 ```sh

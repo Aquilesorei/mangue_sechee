@@ -35,6 +35,9 @@ pub struct PairingRequest {
 #[serde(tag = "cmd")]
 pub enum GuiCommand {
     GetStatus,
+    SendFile {
+        path: PathBuf,
+    },
     DecidePairing {
         request: String,
         approve: bool,
@@ -88,6 +91,11 @@ pub enum GuiCommand {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum AgentEvent {
+    TransferUpdate {
+        transfer_id: String,
+        peer: String,
+        received: bool,
+    },
     Status {
         #[serde(default)]
         active_peer: Option<String>,

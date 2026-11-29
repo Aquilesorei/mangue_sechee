@@ -334,6 +334,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
             ref local_name,
             ref local_display_name,
             ref connected_to,
+            ref active_peer,
             cursor_locked,
             tls_active,
             ref peers,
@@ -355,7 +356,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
 
             let (text, class) = if cursor_locked {
                 (" Locked".to_string(), "locked")
-            } else if let Some(ref p) = peer_disp {
+            } else if let (Some(_), Some(p)) = (active_peer, &peer_disp) {
                 (format!(" ➔ {p}"), "forwarding")
             } else {
                 (" Ready".to_string(), "ready")
@@ -369,7 +370,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                 if tls_active {
                     "Active (TLS 1.3)"
                 } else {
-                    "Disabled"
+                    "Required (idle)"
                 }
             );
 
@@ -436,6 +437,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
             local_name,
             local_display_name,
             connected_to,
+            active_peer,
             discovery,
             file_transfer_enabled,
             tls_enabled,
@@ -462,7 +464,11 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                         .find(|item| item.address == *p || p.contains(&item.address))
                         .map(|item| item.effective_display_name())
                         .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", p));
-                    format!("🟢 Forwarding input to {peer_disp} ({p})")
+                    if active_peer.is_some() {
+                        format!("🟢 Forwarding input to {peer_disp} ({p})")
+                    } else {
+                        format!("🟢 Connected to {peer_disp} ({p}), local control")
+                    }
                 } else {
                     "⚪ Ready (Local control)".into()
                 }
@@ -481,7 +487,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                 if tls_active {
                     "🔒 TLS 1.3 Active"
                 } else {
-                    "🔓 Unencrypted"
+                    "TLS 1.3 required (idle)"
                 },
                 if tls_enabled { "Enabled" } else { "Disabled" }
             );
@@ -1040,9 +1046,16 @@ fn cmd_send_file(path: &Path) -> Result<()> {
         .canonicalize()
         .with_context(|| format!("Could not resolve path: {}", path.display()))?;
 
-    let uri = format!("file://{}", canonical.display());
-    println!("Staging file for transfer: {}", canonical.display());
-
+    if matches!(
+        query_status(),
+        Ok(AgentEvent::Status {
+            connected_to: Some(_),
+            ..
+        })
+    ) {
+        return send_connected(canonical);
+    }
+    let uri = manguesechee_core::files::path_to_file_uri(&canonical);
     // Stage in clipboard via wl-copy or xclip
     let mut copied = false;
     if let Ok(mut child) = Command::new("wl-copy")
@@ -1054,9 +1067,9 @@ fn cmd_send_file(path: &Path) -> Result<()> {
         .spawn()
     {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(format!("{uri}\r\n").as_bytes());
+            let written = stdin.write_all(format!("{uri}\r\n").as_bytes()).is_ok();
             drop(stdin);
-            if child.wait().is_ok_and(|s| s.success()) {
+            if child.wait().is_ok_and(|s| s.success()) && written {
                 copied = true;
             }
         }
@@ -1071,9 +1084,9 @@ fn cmd_send_file(path: &Path) -> Result<()> {
             .spawn()
         {
             if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(format!("{uri}\r\n").as_bytes());
+                let written = stdin.write_all(format!("{uri}\r\n").as_bytes()).is_ok();
                 drop(stdin);
-                if child.wait().is_ok_and(|s| s.success()) {
+                if child.wait().is_ok_and(|s| s.success()) && written {
                     copied = true;
                 }
             }
@@ -1081,23 +1094,75 @@ fn cmd_send_file(path: &Path) -> Result<()> {
     }
 
     if !copied {
-        println!("ℹ Notice: Neither 'wl-copy' nor 'xclip' found in PATH.");
+        bail!(
+            "Could not stage the file. Install wl-clipboard or xclip and run in a desktop session."
+        );
     }
-
-    // Check connection status
-    if let Ok(AgentEvent::Status { connected_to, .. }) = query_status() {
-        if let Some(ref p) = connected_to {
-            println!("✓ File staged for transfer (URI: {uri})");
-            println!("➔ Transmitting to connected peer '{p}'. Ready to paste on remote desktop!");
-        } else {
-            println!("✓ File staged for transfer (URI: {uri})");
-            println!("ℹ Note: No peer currently connected. File will be sent once connected.");
-        }
-    } else {
-        println!("✓ File staged for transfer: {uri}");
-    }
-
+    println!(
+        "Staged {} on the local clipboard. No connected peer.",
+        canonical.display()
+    );
     Ok(())
+}
+
+fn send_connected(path: PathBuf) -> Result<()> {
+    let mut stream = connect_ipc()?;
+    writeln!(
+        stream,
+        "{}",
+        serde_json::to_string(&GuiCommand::SendFile { path })?
+    )?;
+    stream.set_read_timeout(None)?;
+    read_delivery(BufReader::new(stream))
+}
+
+fn read_delivery(reader: impl BufRead) -> Result<()> {
+    let mut lines = reader.lines();
+    let mut expected = None;
+    while let Some(line) = lines.next().transpose()? {
+        match serde_json::from_str(&line)? {
+            AgentEvent::TransferUpdate {
+                transfer_id,
+                peer,
+                received: false,
+            } if expected.is_none() => {
+                println!("Sending to {peer}");
+                expected = Some((transfer_id, peer));
+            }
+            AgentEvent::TransferUpdate {
+                transfer_id,
+                peer,
+                received: true,
+            } if expected.as_ref() == Some(&(transfer_id.clone(), peer.clone())) => {
+                println!("Received by {peer}");
+                return Ok(());
+            }
+            AgentEvent::Error { message } => bail!("{message}"),
+            _ => bail!("unexpected transfer response"),
+        }
+    }
+    bail!("agent closed before confirming receipt")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delivery_requires_matching_receiver_acknowledgment() {
+        let status = |id: &str, received| {
+            serde_json::to_string(&AgentEvent::TransferUpdate {
+                transfer_id: id.into(),
+                peer: "peer".into(),
+                received,
+            })
+            .unwrap()
+                + "\n"
+        };
+        let sending = status("123", false);
+        assert!(read_delivery(sending.as_bytes()).is_err());
+        assert!(read_delivery((sending.clone() + &status("456", true)).as_bytes()).is_err());
+        assert!(read_delivery((sending + &status("123", true)).as_bytes()).is_ok());
+    }
 }
 
 fn parse_bool(s: &str) -> Result<bool> {

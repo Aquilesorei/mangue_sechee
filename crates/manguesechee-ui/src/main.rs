@@ -343,9 +343,6 @@ fn setup_settings(window: &MainWindow) {
         if !disp_name.is_empty() {
             cfg.device.display_name = disp_name.clone();
             w.set_local_display_name(disp_name.clone().into());
-            send_ipc(ipc::GuiCommand::SetDisplayName {
-                display_name: disp_name,
-            });
         }
 
         let role_idx = w.get_setting_role();
@@ -357,15 +354,8 @@ fn setup_settings(window: &MainWindow) {
 
         cfg.network.discovery = w.get_setting_discovery();
         cfg.clipboard.enabled = w.get_setting_clipboard();
-        send_ipc(ipc::GuiCommand::SetClipboard {
-            enabled: cfg.clipboard.enabled,
-        });
         cfg.clipboard.files_enabled = w.get_setting_file_transfer();
-        let tls_enabled = w.get_setting_tls();
-        cfg.network.tls = tls_enabled;
-        send_ipc(ipc::GuiCommand::SetTls {
-            enabled: tls_enabled,
-        });
+        cfg.network.tls = true;
 
         if let Ok(width) = w.get_setting_width().trim().parse::<u32>() {
             cfg.screen.width = width;
@@ -383,11 +373,7 @@ fn setup_settings(window: &MainWindow) {
         if let Ok(velocity) = w.get_setting_velocity().trim().parse::<u32>() {
             cfg.input.edge_velocity_threshold = velocity;
         }
-        let cursor_lock = w.get_cursor_locked();
-        cfg.input.cursor_locked = cursor_lock;
-        send_ipc(ipc::GuiCommand::SetCursorLock {
-            locked: cursor_lock,
-        });
+        cfg.input.cursor_locked = w.get_cursor_locked();
 
         cfg.hotkeys.toggle_cursor_lock = w.get_setting_hotkey_lock().trim().to_string();
         cfg.hotkeys.switch_screen = w.get_setting_hotkey_switch().trim().to_string();
