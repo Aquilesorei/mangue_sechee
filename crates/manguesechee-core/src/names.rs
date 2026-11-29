@@ -29,20 +29,87 @@ pub const ICONIC_NAMES: &[&str] = &[
 ];
 
 pub const ADJECTIVES: &[&str] = &[
-    "Sleepy", "Angry", "Quantum", "Tiny", "Cosmic", "Confused", "Illegal",
-    "Lonely", "Suspicious", "Bouncing", "Dancing", "Electric", "Turbo",
-    "Sneaky", "Velvet", "Golden", "Mystic", "Cozy", "Caffeinated", "Clever",
-    "Wobbly", "Dapper", "Jolly", "Radiant", "Chill", "Sassy", "Hyperactive",
-    "Galactic", "Polite", "Invisible", "Spicy", "Gentle", "Chunky", "Furious",
-    "Zen", "Happy", "Brave", "Curious", "Sunny", "Lucky", "Funky", "Crispy",
+    "Sleepy",
+    "Angry",
+    "Quantum",
+    "Tiny",
+    "Cosmic",
+    "Confused",
+    "Illegal",
+    "Lonely",
+    "Suspicious",
+    "Bouncing",
+    "Dancing",
+    "Electric",
+    "Turbo",
+    "Sneaky",
+    "Velvet",
+    "Golden",
+    "Mystic",
+    "Cozy",
+    "Caffeinated",
+    "Clever",
+    "Wobbly",
+    "Dapper",
+    "Jolly",
+    "Radiant",
+    "Chill",
+    "Sassy",
+    "Hyperactive",
+    "Galactic",
+    "Polite",
+    "Invisible",
+    "Spicy",
+    "Gentle",
+    "Chunky",
+    "Furious",
+    "Zen",
+    "Happy",
+    "Brave",
+    "Curious",
+    "Sunny",
+    "Lucky",
+    "Funky",
+    "Crispy",
 ];
 
 pub const NOUNS: &[&str] = &[
-    "Penguin", "Potato", "Toaster", "Dragon", "Banana", "Tomato", "Sandwich",
-    "Router", "Duck", "Peach", "Mango", "Waffle", "Otter", "Koala", "Burrito",
-    "Hedgehog", "Capybara", "Falcon", "Muffin", "Biscuit", "Teapot", "Raccoon",
-    "Avocado", "Narwhal", "Pineapple", "Gecko", "Hamster", "Donut", "Panda",
-    "Fox", "Cactus", "Taco", "Cupcake", "Kitten", "Walrus", "Chameleon",
+    "Penguin",
+    "Potato",
+    "Toaster",
+    "Dragon",
+    "Banana",
+    "Tomato",
+    "Sandwich",
+    "Router",
+    "Duck",
+    "Peach",
+    "Mango",
+    "Waffle",
+    "Otter",
+    "Koala",
+    "Burrito",
+    "Hedgehog",
+    "Capybara",
+    "Falcon",
+    "Muffin",
+    "Biscuit",
+    "Teapot",
+    "Raccoon",
+    "Avocado",
+    "Narwhal",
+    "Pineapple",
+    "Gecko",
+    "Hamster",
+    "Donut",
+    "Panda",
+    "Fox",
+    "Cactus",
+    "Taco",
+    "Cupcake",
+    "Kitten",
+    "Walrus",
+    "Chameleon",
 ];
 
 /// Generates a random friendly display name.
@@ -71,7 +138,10 @@ pub fn generate_free_name(excluded: &[String]) -> String {
     // Try up to 150 random combinations
     for _ in 0..150 {
         let candidate = generate_random_name();
-        if !clean_excluded.iter().any(|e| e == &candidate.to_lowercase()) {
+        if !clean_excluded
+            .iter()
+            .any(|e| e == &candidate.to_lowercase())
+        {
             return candidate;
         }
     }
@@ -80,7 +150,10 @@ pub fn generate_free_name(excluded: &[String]) -> String {
     let base = generate_random_name();
     for i in 2..500 {
         let candidate = format!("{base} {i}");
-        if !clean_excluded.iter().any(|e| e == &candidate.to_lowercase()) {
+        if !clean_excluded
+            .iter()
+            .any(|e| e == &candidate.to_lowercase())
+        {
             return candidate;
         }
     }
@@ -131,7 +204,9 @@ pub fn is_raw_uuid(s: &str) -> bool {
         && parts[2].len() == 4
         && parts[3].len() == 4
         && parts[4].len() == 12
-        && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+        && parts
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
     {
         return true;
     }

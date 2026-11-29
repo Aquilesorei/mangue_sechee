@@ -70,10 +70,15 @@ fn init_app_state(window: &MainWindow) {
         ensure_agent_running();
         let running = is_service_active();
         window.set_is_service_running(running);
-        window.set_status(if running { "Ready".into() } else { "Service Stopped".into() });
+        window.set_status(if running {
+            "Ready".into()
+        } else {
+            "Service Stopped".into()
+        });
         window.set_view(AppView::Main);
 
-        let start_in_tray = std::env::args().any(|a| a == "--tray" || a == "--minimized" || a == "-m");
+        let start_in_tray =
+            std::env::args().any(|a| a == "--tray" || a == "--minimized" || a == "-m");
         if start_in_tray {
             info!("Started with --tray / --minimized flag; hiding window to system tray");
             let w = window.as_weak();
@@ -100,10 +105,22 @@ fn setup_theme_and_toast(window: &MainWindow) {
         let new_is_dark = !w.get_is_dark();
         w.set_is_dark(new_is_dark);
         if let Ok(mut cfg) = config::load() {
-            cfg.theme = if new_is_dark { "dark".into() } else { "light".into() };
+            cfg.theme = if new_is_dark {
+                "dark".into()
+            } else {
+                "light".into()
+            };
             let _ = config::save(&cfg);
         }
-        show_toast(&w, if new_is_dark { "Switched to Dark theme" } else { "Switched to Light theme" }, false);
+        show_toast(
+            &w,
+            if new_is_dark {
+                "Switched to Dark theme"
+            } else {
+                "Switched to Light theme"
+            },
+            false,
+        );
     });
 
     let w = window.as_weak();
@@ -112,10 +129,22 @@ fn setup_theme_and_toast(window: &MainWindow) {
         let new_is_dark = idx == 0;
         w.set_is_dark(new_is_dark);
         if let Ok(mut cfg) = config::load() {
-            cfg.theme = if new_is_dark { "dark".into() } else { "light".into() };
+            cfg.theme = if new_is_dark {
+                "dark".into()
+            } else {
+                "light".into()
+            };
             let _ = config::save(&cfg);
         }
-        show_toast(&w, if new_is_dark { "Switched to Dark theme" } else { "Switched to Light theme" }, false);
+        show_toast(
+            &w,
+            if new_is_dark {
+                "Switched to Dark theme"
+            } else {
+                "Switched to Light theme"
+            },
+            false,
+        );
     });
 }
 
@@ -151,7 +180,9 @@ fn setup_modals(window: &MainWindow) {
         let addr_str = addr.trim().to_string();
         let side_str = side.trim().to_lowercase();
         w.set_active_modal(0);
-        if addr_str.is_empty() { return; }
+        if addr_str.is_empty() {
+            return;
+        }
 
         if let Ok(mut cfg) = config::load() {
             let mut found = false;
@@ -171,7 +202,9 @@ fn setup_modals(window: &MainWindow) {
             let _ = config::save(&cfg);
         }
 
-        send_ipc(ipc::GuiCommand::Connect { address: addr_str.clone() });
+        send_ipc(ipc::GuiCommand::Connect {
+            address: addr_str.clone(),
+        });
         show_toast(&w, &format!("Connecting to {addr_str}…"), false);
     });
 
@@ -183,13 +216,23 @@ fn setup_modals(window: &MainWindow) {
         w.set_modal_target_addr("".into());
 
         if !addr_str.is_empty() {
-            send_ipc(ipc::GuiCommand::ForgetPeer { address: addr_str.clone() });
+            send_ipc(ipc::GuiCommand::ForgetPeer {
+                address: addr_str.clone(),
+            });
             if let Ok(mut cfg) = config::load() {
-                cfg.peers.retain(|p| p.address.as_deref() != Some(&addr_str) && !p.address.as_deref().is_some_and(|a| !a.is_empty() && addr_str.contains(a)));
+                cfg.peers.retain(|p| {
+                    p.address.as_deref() != Some(&addr_str)
+                        && !p
+                            .address
+                            .as_deref()
+                            .is_some_and(|a| !a.is_empty() && addr_str.contains(a))
+                });
                 let _ = config::save(&cfg);
             }
             let mut peers: Vec<PeerEntry> = w.get_peers().iter().collect();
-            peers.retain(|p| p.address != addr_str.as_str() && !addr_str.contains(p.address.as_str()));
+            peers.retain(|p| {
+                p.address != addr_str.as_str() && !addr_str.contains(p.address.as_str())
+            });
             w.set_peers(peers.as_slice().into());
             show_toast(&w, &format!("Unpaired {addr_str}"), false);
         }
@@ -293,7 +336,9 @@ fn setup_settings(window: &MainWindow) {
         if !disp_name.is_empty() {
             cfg.device.display_name = disp_name.clone();
             w.set_local_display_name(disp_name.clone().into());
-            send_ipc(ipc::GuiCommand::SetDisplayName { display_name: disp_name });
+            send_ipc(ipc::GuiCommand::SetDisplayName {
+                display_name: disp_name,
+            });
         }
 
         let role_idx = w.get_setting_role();
@@ -308,7 +353,9 @@ fn setup_settings(window: &MainWindow) {
         cfg.clipboard.files_enabled = w.get_setting_file_transfer();
         let tls_enabled = w.get_setting_tls();
         cfg.network.tls = tls_enabled;
-        send_ipc(ipc::GuiCommand::SetTls { enabled: tls_enabled });
+        send_ipc(ipc::GuiCommand::SetTls {
+            enabled: tls_enabled,
+        });
 
         if let Ok(width) = w.get_setting_width().trim().parse::<u32>() {
             cfg.screen.width = width;
@@ -328,19 +375,28 @@ fn setup_settings(window: &MainWindow) {
         }
         let cursor_lock = w.get_cursor_locked();
         cfg.input.cursor_locked = cursor_lock;
-        send_ipc(ipc::GuiCommand::SetCursorLock { locked: cursor_lock });
+        send_ipc(ipc::GuiCommand::SetCursorLock {
+            locked: cursor_lock,
+        });
 
         cfg.hotkeys.toggle_cursor_lock = w.get_setting_hotkey_lock().trim().to_string();
         cfg.hotkeys.switch_screen = w.get_setting_hotkey_switch().trim().to_string();
         cfg.hotkeys.emergency_escape = w.get_setting_hotkey_escape().trim().to_string();
-        cfg.hotkeys.enabled = !cfg.hotkeys.toggle_cursor_lock.eq_ignore_ascii_case("disabled")
+        cfg.hotkeys.enabled = !cfg
+            .hotkeys
+            .toggle_cursor_lock
+            .eq_ignore_ascii_case("disabled")
             || !cfg.hotkeys.switch_screen.eq_ignore_ascii_case("disabled");
 
         let autostart_enabled = w.get_setting_autostart();
         if autostart_enabled {
-            let _ = Command::new("systemctl").args(["--user", "enable", "manguesechee-agent"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "enable", "manguesechee-agent"])
+                .status();
         } else {
-            let _ = Command::new("systemctl").args(["--user", "disable", "manguesechee-agent"]).status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "disable", "manguesechee-agent"])
+                .status();
         }
 
         let peer_ip = w.get_setting_peer_addr().trim().to_string();
@@ -354,7 +410,11 @@ fn setup_settings(window: &MainWindow) {
             ));
         }
 
-        cfg.theme = if w.get_is_dark() { "dark".into() } else { "light".into() };
+        cfg.theme = if w.get_is_dark() {
+            "dark".into()
+        } else {
+            "light".into()
+        };
 
         match config::save(&cfg) {
             Ok(_) => {
@@ -373,7 +433,8 @@ fn setup_settings(window: &MainWindow) {
     let w = window.as_weak();
     window.on_randomize_display_name(move || {
         let Some(w) = w.upgrade() else { return };
-        let mut excluded: Vec<String> = w.get_peers()
+        let mut excluded: Vec<String> = w
+            .get_peers()
             .iter()
             .map(|p| p.display_name.to_string())
             .filter(|s| !s.is_empty())
@@ -393,7 +454,9 @@ fn setup_settings(window: &MainWindow) {
         let Some(w) = w.upgrade() else { return };
         let addr_str = addr.to_string();
         let name_str = new_name.trim().to_string();
-        if name_str.is_empty() { return; }
+        if name_str.is_empty() {
+            return;
+        }
 
         send_ipc(ipc::GuiCommand::SetPeerDisplayName {
             address: addr_str.clone(),
@@ -402,7 +465,11 @@ fn setup_settings(window: &MainWindow) {
 
         if let Ok(mut cfg) = config::load() {
             for p in &mut cfg.peers {
-                if p.address.as_deref().map(|a| a == addr_str || addr_str.contains(a) || a.contains(&addr_str)).unwrap_or(false) {
+                if p.address
+                    .as_deref()
+                    .map(|a| a == addr_str || addr_str.contains(a) || a.contains(&addr_str))
+                    .unwrap_or(false)
+                {
                     p.display_name = Some(name_str.clone());
                 }
             }
@@ -426,9 +493,17 @@ fn setup_settings(window: &MainWindow) {
         if let Some((width, height)) = manguesechee_input::try_detect_screen_size() {
             w.set_setting_width(width.to_string().into());
             w.set_setting_height(height.to_string().into());
-            show_toast(&w, &format!("Auto-detected screen geometry: {width}×{height}"), false);
+            show_toast(
+                &w,
+                &format!("Auto-detected screen geometry: {width}×{height}"),
+                false,
+            );
         } else {
-            show_toast(&w, "Hardware detection unavailable; keeping current geometry", true);
+            show_toast(
+                &w,
+                "Hardware detection unavailable; keeping current geometry",
+                true,
+            );
         }
     });
 }
@@ -440,8 +515,20 @@ fn setup_topology(window: &MainWindow) {
         let pos_clean = pos.trim().to_lowercase();
         let mut cfg = config::load().unwrap_or_default();
 
-        if cfg.peers.len() > 1 && cfg.peers.iter().any(|p| p.address.as_ref().map(|a| !a.trim().is_empty()).unwrap_or(false)) {
-            cfg.peers.retain(|p| p.address.as_ref().map(|a| !a.trim().is_empty()).unwrap_or(false));
+        if cfg.peers.len() > 1
+            && cfg.peers.iter().any(|p| {
+                p.address
+                    .as_ref()
+                    .map(|a| !a.trim().is_empty())
+                    .unwrap_or(false)
+            })
+        {
+            cfg.peers.retain(|p| {
+                p.address
+                    .as_ref()
+                    .map(|a| !a.trim().is_empty())
+                    .unwrap_or(false)
+            });
         }
 
         if cfg.peers.is_empty() {
@@ -458,7 +545,11 @@ fn setup_topology(window: &MainWindow) {
 
         let _ = config::save(&cfg);
         w.set_setting_peer_pos(pos_clean.clone().into());
-        show_toast(&w, &format!("Topology synced: Peer positioned on the {pos_clean}"), false);
+        show_toast(
+            &w,
+            &format!("Topology synced: Peer positioned on the {pos_clean}"),
+            false,
+        );
         w.set_topology_configured(true);
         let pos_disp = match pos_clean.as_str() {
             "left" => "Left",
@@ -466,9 +557,13 @@ fn setup_topology(window: &MainWindow) {
             "below" => "Below (Bottom)",
             _ => "Right",
         };
-        w.set_topology_notice(format!("Peer screen arranged on your {pos_disp} (synchronized with peer).").into());
+        w.set_topology_notice(
+            format!("Peer screen arranged on your {pos_disp} (synchronized with peer).").into(),
+        );
 
-        let target_addr = cfg.peers.iter()
+        let target_addr = cfg
+            .peers
+            .iter()
             .find_map(|p| p.address.clone().filter(|a| !a.trim().is_empty()))
             .unwrap_or_default();
         send_ipc(ipc::GuiCommand::SyncTopology {
@@ -629,11 +724,15 @@ fn setup_cursor_and_edge(window: &MainWindow, tray_handle: TrayHandle) {
                 t.cursor_locked = new_lock;
             });
         }
-        show_toast(&w, if new_lock {
-            "Cursor locked to local screen"
-        } else {
-            "Cursor unlocked — edge switching enabled"
-        }, false);
+        show_toast(
+            &w,
+            if new_lock {
+                "Cursor locked to local screen"
+            } else {
+                "Cursor unlocked — edge switching enabled"
+            },
+            false,
+        );
     });
 }
 
@@ -665,7 +764,10 @@ fn setup_peers(window: &MainWindow) {
             let ping_res = match host_port.to_socket_addrs() {
                 Ok(mut addrs) => {
                     if let Some(sock_addr) = addrs.next() {
-                        match std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_millis(1500)) {
+                        match std::net::TcpStream::connect_timeout(
+                            &sock_addr,
+                            std::time::Duration::from_millis(1500),
+                        ) {
                             Ok(_) => {
                                 let ms = start.elapsed().as_millis();
                                 format!("{ms}ms")
@@ -683,7 +785,9 @@ fn setup_peers(window: &MainWindow) {
                 if let Some(w) = w_async.upgrade() {
                     let mut peers: Vec<PeerEntry> = w.get_peers().iter().collect();
                     for p in &mut peers {
-                        if p.address == target_addr.as_str() || target_addr.contains(p.address.as_str()) {
+                        if p.address == target_addr.as_str()
+                            || target_addr.contains(p.address.as_str())
+                        {
                             p.ping_status = ping_res.clone().into();
                         }
                     }
@@ -697,9 +801,17 @@ fn setup_peers(window: &MainWindow) {
     window.on_forget_peer(move |addr| {
         let Some(w) = w.upgrade() else { return };
         let addr_str = addr.to_string();
-        send_ipc(ipc::GuiCommand::ForgetPeer { address: addr_str.clone() });
+        send_ipc(ipc::GuiCommand::ForgetPeer {
+            address: addr_str.clone(),
+        });
         if let Ok(mut cfg) = config::load() {
-            cfg.peers.retain(|p| p.address.as_deref() != Some(&addr_str) && !p.address.as_deref().is_some_and(|a| !a.is_empty() && addr_str.contains(a)));
+            cfg.peers.retain(|p| {
+                p.address.as_deref() != Some(&addr_str)
+                    && !p
+                        .address
+                        .as_deref()
+                        .is_some_and(|a| !a.is_empty() && addr_str.contains(a))
+            });
             let _ = config::save(&cfg);
         }
         let mut peers: Vec<PeerEntry> = w.get_peers().iter().collect();
@@ -716,7 +828,9 @@ fn setup_peers(window: &MainWindow) {
         if let Ok(mut cfg) = config::load() {
             let mut found = false;
             for p in &mut cfg.peers {
-                if p.address.as_deref() == Some(&addr_str) || (p.address.is_some() && addr_str.contains(p.address.as_ref().unwrap())) {
+                if p.address.as_deref() == Some(&addr_str)
+                    || (p.address.is_some() && addr_str.contains(p.address.as_ref().unwrap()))
+                {
                     p.position = pos_str.clone();
                     found = true;
                 }
@@ -742,7 +856,11 @@ fn setup_peers(window: &MainWindow) {
         }
         w.set_peers(peers.as_slice().into());
         w.set_setting_peer_pos(pos_str.clone().into());
-        show_toast(&w, &format!("Position updated: peer placed on the {pos_str}"), false);
+        show_toast(
+            &w,
+            &format!("Position updated: peer placed on the {pos_str}"),
+            false,
+        );
         w.set_topology_configured(true);
         let pos_disp = match pos_str.as_str() {
             "left" => "Left",
@@ -786,7 +904,9 @@ fn setup_connection_controls(window: &MainWindow, tray_handle: TrayHandle) {
     let w = window.as_weak();
     let th = tray_handle.clone();
     window.on_connect_requested(move |addr| {
-        send_ipc(ipc::GuiCommand::Connect { address: addr.to_string() });
+        send_ipc(ipc::GuiCommand::Connect {
+            address: addr.to_string(),
+        });
         if let Some(ref handle) = th {
             let addr_s = addr.to_string();
             handle.update(move |t| {
@@ -838,7 +958,9 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
         std::time::Duration::from_secs(2),
         move || {
             let Some(w) = w.upgrade() else { return };
-            if w.get_view() != AppView::Main { return; }
+            if w.get_view() != AppView::Main {
+                return;
+            }
 
             let service_running = is_service_active();
             w.set_is_service_running(service_running);
@@ -857,12 +979,26 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
             }
 
             if let Some(ipc::AgentEvent::Status {
-                local_name, local_display_name, connected_to, discovery, file_transfer_enabled, tls_enabled, tls_active, peers, cursor_locked, last_error, topology_configured, active_transfers, transfer_history, ..
+                local_name,
+                local_display_name,
+                connected_to,
+                discovery,
+                file_transfer_enabled,
+                tls_enabled,
+                tls_active,
+                peers,
+                cursor_locked,
+                last_error,
+                topology_configured,
+                active_transfers,
+                transfer_history,
+                ..
             }) = poll_status()
             {
                 let status_str = match &connected_to {
                     Some(p) => {
-                        let peer_disp = peers.iter()
+                        let peer_disp = peers
+                            .iter()
                             .find(|item| item.address == *p || p.contains(&item.address))
                             .map(|item| item.effective_display_name())
                             .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", p));
@@ -893,8 +1029,17 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                     if prev_disp != local_display_name {
                         w.set_local_display_name(local_display_name.clone().into());
                         w.set_setting_display_name(local_display_name.clone().into());
-                        if !prev_disp.is_empty() && prev_disp != "Quantum Toaster" && prev_disp != "unknown" {
-                            show_toast(&w, &format!("LAN collision resolved: renamed to '{local_display_name}'"), false);
+                        if !prev_disp.is_empty()
+                            && prev_disp != "Quantum Toaster"
+                            && prev_disp != "unknown"
+                        {
+                            show_toast(
+                                &w,
+                                &format!(
+                                    "LAN collision resolved: renamed to '{local_display_name}'"
+                                ),
+                                false,
+                            );
                         }
                     }
                 }
@@ -905,30 +1050,39 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                 w.set_cursor_locked(cursor_locked);
                 w.set_status(status_str.into());
 
-                let transfers: Vec<TransferItem> = active_transfers.iter().map(|t| {
-                    let pct = if t.total_bytes > 0 {
-                        (t.bytes_transferred as f32 / t.total_bytes as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    TransferItem {
-                        name: t.filename.clone().into(),
-                        size_text: format!("{}/{}", format_bytes_ui(t.bytes_transferred), format_bytes_ui(t.total_bytes)).into(),
-                        progress: pct,
-                        status_text: format!("{:.0}%", pct * 100.0).into(),
-                        is_receiving: t.is_receiving,
-                    }
-                }).collect();
+                let transfers: Vec<TransferItem> = active_transfers
+                    .iter()
+                    .map(|t| {
+                        let pct = if t.total_bytes > 0 {
+                            (t.bytes_transferred as f32 / t.total_bytes as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        TransferItem {
+                            name: t.filename.clone().into(),
+                            size_text: format!(
+                                "{}/{}",
+                                format_bytes_ui(t.bytes_transferred),
+                                format_bytes_ui(t.total_bytes)
+                            )
+                            .into(),
+                            progress: pct,
+                            status_text: format!("{:.0}%", pct * 100.0).into(),
+                            is_receiving: t.is_receiving,
+                        }
+                    })
+                    .collect();
                 w.set_active_transfers(transfers.as_slice().into());
 
-                let history: Vec<HistoryItem> = transfer_history.iter().map(|h| {
-                    HistoryItem {
+                let history: Vec<HistoryItem> = transfer_history
+                    .iter()
+                    .map(|h| HistoryItem {
                         name: h.filename.clone().into(),
                         size_text: format_bytes_ui(h.total_bytes).into(),
                         time_text: h.completed_at.clone().into(),
                         is_receiving: h.is_receiving,
-                    }
-                }).collect();
+                    })
+                    .collect();
                 w.set_transfer_history(history.as_slice().into());
 
                 if let Some(err) = last_error {
@@ -941,20 +1095,23 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
 
                 w.set_topology_configured(topology_configured);
 
-                let entries: Vec<PeerEntry> = peers.iter().map(|p| {
-                    let disp = p.effective_display_name();
-                    PeerEntry {
-                        name:         p.name.clone().into(),
-                        display_name: disp.into(),
-                        address:      p.address.clone().into(),
-                        paired:       p.paired,
-                        connected:    p.connected,
-                        ping_status:  "".into(),
-                        position:     p.position.clone().into(),
-                        grid_x:       p.grid_x,
-                        grid_y:       p.grid_y,
-                    }
-                }).collect();
+                let entries: Vec<PeerEntry> = peers
+                    .iter()
+                    .map(|p| {
+                        let disp = p.effective_display_name();
+                        PeerEntry {
+                            name: p.name.clone().into(),
+                            display_name: disp.into(),
+                            address: p.address.clone().into(),
+                            paired: p.paired,
+                            connected: p.connected,
+                            ping_status: "".into(),
+                            position: p.position.clone().into(),
+                            grid_x: p.grid_x,
+                            grid_y: p.grid_y,
+                        }
+                    })
+                    .collect();
                 w.set_peers(entries.as_slice().into());
             }
         },
@@ -1034,7 +1191,12 @@ fn apply_log_filters(raw_logs: &[String], level: i32, query: &str) -> Vec<String
         .filter(|line| {
             let l_upper = line.to_uppercase();
             let matches_level = match level {
-                1 => l_upper.contains("ERROR") || l_upper.contains("ERR") || l_upper.contains("FAILED") || l_upper.contains("PANICKED"),
+                1 => {
+                    l_upper.contains("ERROR")
+                        || l_upper.contains("ERR")
+                        || l_upper.contains("FAILED")
+                        || l_upper.contains("PANICKED")
+                }
                 2 => l_upper.contains("WARN"),
                 3 => l_upper.contains("INFO"),
                 _ => true,
@@ -1086,13 +1248,23 @@ fn is_service_active() -> bool {
 
 fn fetch_journal_logs() -> Vec<String> {
     let output = Command::new("journalctl")
-        .args(["--user", "-u", "manguesechee-agent", "-n", "100", "--no-pager", "-o", "short-iso"])
+        .args([
+            "--user",
+            "-u",
+            "manguesechee-agent",
+            "-n",
+            "100",
+            "--no-pager",
+            "-o",
+            "short-iso",
+        ])
         .output();
 
     match output {
         Ok(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
-            let lines: Vec<String> = text.lines()
+            let lines: Vec<String> = text
+                .lines()
                 .filter(|l| !l.trim().is_empty())
                 .map(|l| l.to_string())
                 .collect();
@@ -1193,26 +1365,42 @@ fn restart_agent_service() {
 }
 
 fn ensure_agent_running() {
-    if is_service_active() { return; }
+    if is_service_active() {
+        return;
+    }
     let _ = Command::new("systemctl")
         .args(["--user", "start", "manguesechee-agent"])
         .status();
-    if agent_alive() { return; }
+    if agent_alive() {
+        return;
+    }
 
-    let bin = std::env::current_exe().ok()
+    let bin = std::env::current_exe()
+        .ok()
         .and_then(|p| p.parent().map(|d| d.join("manguesechee-agent")))
         .filter(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from("manguesechee-agent"));
 
-    match Command::new(&bin).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        Ok(_)  => { std::thread::sleep(std::time::Duration::from_millis(600)); }
+    match Command::new(&bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
         Err(e) => warn!("spawn failed: {e}"),
     }
 }
 
 fn agent_alive() -> bool {
-    let Ok(s) = std::fs::read_to_string(ipc::pid_file()) else { return false; };
-    let Ok(pid) = s.trim().parse::<i32>() else { return false; };
+    let Ok(s) = std::fs::read_to_string(ipc::pid_file()) else {
+        return false;
+    };
+    let Ok(pid) = s.trim().parse::<i32>() else {
+        return false;
+    };
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
@@ -1228,7 +1416,8 @@ fn send_ipc(cmd: ipc::GuiCommand) {
 fn poll_status() -> Option<ipc::AgentEvent> {
     use std::io::{BufRead, BufReader, Write};
     let s = std::os::unix::net::UnixStream::connect(ipc::socket_path()).ok()?;
-    s.set_read_timeout(Some(std::time::Duration::from_millis(400))).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_millis(400)))
+        .ok()?;
     let mut w = s.try_clone().ok()?;
     let cmd_json = serde_json::to_string(&ipc::GuiCommand::GetStatus).ok()?;
     w.write_all(format!("{cmd_json}\n").as_bytes()).ok()?;
@@ -1238,7 +1427,9 @@ fn poll_status() -> Option<ipc::AgentEvent> {
 }
 
 fn enable_autostart() {
-    let _ = Command::new("systemctl").args(["--user", "enable", "--now", "manguesechee-agent"]).status();
+    let _ = Command::new("systemctl")
+        .args(["--user", "enable", "--now", "manguesechee-agent"])
+        .status();
 }
 
 fn format_bytes_ui(bytes: u64) -> String {
@@ -1256,4 +1447,3 @@ fn format_bytes_ui(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
-

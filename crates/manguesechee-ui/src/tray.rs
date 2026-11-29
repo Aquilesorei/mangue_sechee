@@ -85,7 +85,8 @@ impl ksni::Tray for ManguesecheeTray {
             let img = image::load_from_memory_with_format(
                 include_bytes!("../../../assets/icons/manguesechee-48.png"),
                 image::ImageFormat::Png,
-            ).ok()?;
+            )
+            .ok()?;
             let width = img.width() as i32;
             let height = img.height() as i32;
             let mut data = img.into_rgba8().into_vec();
@@ -153,7 +154,9 @@ impl ksni::Tray for ManguesecheeTray {
         let status_label = if !self.is_service_running {
             "Status: Service Stopped".into()
         } else if let Some(ref peer) = self.connected_to {
-            let friendly = self.peers.iter()
+            let friendly = self
+                .peers
+                .iter()
                 .find(|p| p.address == *peer || peer.contains(&p.address) || p.name == *peer)
                 .map(|p| p.effective_display_name())
                 .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", peer));
@@ -184,7 +187,9 @@ impl ksni::Tray for ManguesecheeTray {
                 connect_items.push(MenuItem::Standard(StandardItem {
                     label: format!("{name} ({addr})"),
                     activate: Box::new(move |_this: &mut Self| {
-                        send_tray_ipc(ipc::GuiCommand::Connect { address: addr.clone() });
+                        send_tray_ipc(ipc::GuiCommand::Connect {
+                            address: addr.clone(),
+                        });
                     }),
                     ..Default::default()
                 }));

@@ -1,16 +1,21 @@
-use serde::{Deserialize, Serialize};
 use crate::events::InputEvent;
+use serde::{Deserialize, Serialize};
 
 /// Screen edge that a cursor crosses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Edge { Left, Right, Top, Bottom }
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
 
 impl Edge {
     pub fn opposite(&self) -> Edge {
         match self {
-            Edge::Left   => Edge::Right,
-            Edge::Right  => Edge::Left,
-            Edge::Top    => Edge::Bottom,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+            Edge::Top => Edge::Bottom,
             Edge::Bottom => Edge::Top,
         }
     }
@@ -84,13 +89,17 @@ pub enum Message {
     },
 
     /// Sent immediately on connection to negotiate TLS upgrade.
-    StartTls { requested: bool },
+    StartTls {
+        requested: bool,
+    },
     /// Responder answers whether it accepts upgrading to TLS.
-    StartTlsAck { accept: bool },
+    StartTlsAck {
+        accept: bool,
+    },
 
     InputEvent(InputEvent),
 
-    EdgeCrossed   {
+    EdgeCrossed {
         edge: Edge,
         #[serde(default)]
         ratio: Option<f32>,
@@ -102,7 +111,7 @@ pub enum Message {
     },
 
     /// Initiator sends its identity + a 6-digit verification code.
-    PairRequest  {
+    PairRequest {
         name: String,
         id: String,
         code: String,
@@ -118,21 +127,31 @@ pub enum Message {
         display_name: Option<String>,
     },
     /// Responder rejected the pairing attempt.
-    PairRejected { reason: String },
+    PairRejected {
+        reason: String,
+    },
 
     /// Sent whenever the active controller's clipboard text changes.
-    ClipboardSync { text: String },
+    ClipboardSync {
+        text: String,
+    },
 
     /// Synchronizes monitor layout across machines.
     /// `position` specifies where the receiver screen is located relative to the sender screen.
     /// Receiver automatically sets the sender to the complementary opposite position.
-    TopologySync { position: String },
+    TopologySync {
+        position: String,
+    },
 
     /// Informs the peer whether local file transfers are enabled or disabled.
-    FileTransferStatus { enabled: bool },
+    FileTransferStatus {
+        enabled: bool,
+    },
 
     /// Connection handshake for dedicated secondary data channel
-    FileChannelInit { transfer_id: String },
+    FileChannelInit {
+        transfer_id: String,
+    },
 
     /// Start a file transfer (both fast path on main channel or secondary channel)
     FileTransferOffer {

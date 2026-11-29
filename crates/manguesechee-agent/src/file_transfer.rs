@@ -1,4 +1,3 @@
-
 use anyhow::Context;
 use manguesechee_core::ipc::{FileTransferInfo, TransferHistoryEntry};
 use manguesechee_core::protocol::{FileInfo, Message};
@@ -13,7 +12,7 @@ use crate::file_clipboard;
 use crate::ipc_server::SharedState;
 
 pub const CHUNK_SIZE: usize = 64 * 1024; // 64 KiB
- 
+
 /// Sanitize relative paths to prevent directory traversal outside staging directory
 pub fn sanitize_relative_path(path_str: &str) -> PathBuf {
     let p = std::path::Path::new(path_str);
@@ -114,7 +113,11 @@ impl ActiveReceiver {
         if let Some((_, mut f)) = self.current_file.take() {
             let _ = f.flush();
         }
-        let first_name = self.files.first().map(|f| f.filename.clone()).unwrap_or_else(|| "file".into());
+        let first_name = self
+            .files
+            .first()
+            .map(|f| f.filename.clone())
+            .unwrap_or_else(|| "file".into());
 
         let mut top_level_paths = Vec::new();
         for file in &self.files {
@@ -126,7 +129,8 @@ impl ActiveReceiver {
                     self._staging_dir.join(&file.filename)
                 }
             } else {
-                self._staging_dir.join(sanitize_relative_path(&file.filename))
+                self._staging_dir
+                    .join(sanitize_relative_path(&file.filename))
             };
             if !top_level_paths.contains(&top_item) {
                 top_level_paths.push(top_item);
@@ -139,7 +143,12 @@ impl ActiveReceiver {
             top_level_paths
         };
 
-        Ok((return_paths, self.is_background, first_name, self.total_size))
+        Ok((
+            return_paths,
+            self.is_background,
+            first_name,
+            self.total_size,
+        ))
     }
 }
 
@@ -159,10 +168,21 @@ impl FileReceiver {
         ipc_state: &SharedState,
     ) {
         file_clipboard::clean_old_staged_dirs();
-        let fname = files.first().map(|f| f.filename.clone()).unwrap_or_else(|| "files".into());
-        info!("receiving file transfer '{fname}' ({} bytes, background={is_background})", total_size);
+        let fname = files
+            .first()
+            .map(|f| f.filename.clone())
+            .unwrap_or_else(|| "files".into());
+        info!(
+            "receiving file transfer '{fname}' ({} bytes, background={is_background})",
+            total_size
+        );
 
-        match ActiveReceiver::new(transfer_id.clone(), files.clone(), total_size, is_background) {
+        match ActiveReceiver::new(
+            transfer_id.clone(),
+            files.clone(),
+            total_size,
+            is_background,
+        ) {
             Ok(receiver) => {
                 self.active.insert(transfer_id.clone(), receiver);
                 let mut s = ipc_state.lock().unwrap();
@@ -200,21 +220,24 @@ impl FileReceiver {
             }
             let bytes = rec.bytes_received;
             let mut s = ipc_state.lock().unwrap();
-            if let Some(t) = s.active_transfers.iter_mut().find(|t| t.transfer_id == transfer_id) {
+            if let Some(t) = s
+                .active_transfers
+                .iter_mut()
+                .find(|t| t.transfer_id == transfer_id)
+            {
                 t.bytes_transferred = bytes;
             }
         }
     }
 
-    pub fn handle_done(
-        &mut self,
-        transfer_id: &str,
-        ipc_state: &SharedState,
-    ) {
+    pub fn handle_done(&mut self, transfer_id: &str, ipc_state: &SharedState) {
         if let Some(rec) = self.active.remove(transfer_id) {
             match rec.finish() {
                 Ok((staged_paths, _is_bg, first_name, total_bytes)) => {
-                    info!("file transfer complete: {} files staged", staged_paths.len());
+                    info!(
+                        "file transfer complete: {} files staged",
+                        staged_paths.len()
+                    );
                     if let Err(e) = file_clipboard::set_file_clipboard(&staged_paths) {
                         warn!("failed to set staged files in clipboard: {e}");
                     }
@@ -229,12 +252,15 @@ impl FileReceiver {
 
                     let mut s = ipc_state.lock().unwrap();
                     s.active_transfers.retain(|t| t.transfer_id != transfer_id);
-                    s.transfer_history.insert(0, TransferHistoryEntry {
-                        filename: first_name,
-                        total_bytes,
-                        completed_at: current_timestamp(),
-                        is_receiving: true,
-                    });
+                    s.transfer_history.insert(
+                        0,
+                        TransferHistoryEntry {
+                            filename: first_name,
+                            total_bytes,
+                            completed_at: current_timestamp(),
+                            is_receiving: true,
+                        },
+                    );
                     if s.transfer_history.len() > 15 {
                         s.transfer_history.truncate(15);
                     }
@@ -268,11 +294,13 @@ pub fn notify_premature_paste_if_transferring(ipc_state: &SharedState) {
         } else {
             0
         };
-        let body = format!("⏳ Transfert en cours ({}%) — veuillez patienter avant de coller !", pct.min(99));
+        let body = format!(
+            "⏳ Transfert en cours ({}%) — veuillez patienter avant de coller !",
+            pct.min(99)
+        );
         file_clipboard::show_notification("Manguesechee", &body);
     }
 }
-
 
 /// Send files <= 15 MB inline over the primary connection.
 pub async fn send_fast_transfer(
@@ -283,8 +311,14 @@ pub async fn send_fast_transfer(
     sender: &mut TcpSender,
     ipc_state: &SharedState,
 ) -> anyhow::Result<()> {
-    let first_name = files.first().map(|f| f.filename.clone()).unwrap_or_else(|| "files".into());
-    info!("sending fast-path files: '{first_name}' ({} bytes)", total_size);
+    let first_name = files
+        .first()
+        .map(|f| f.filename.clone())
+        .unwrap_or_else(|| "files".into());
+    info!(
+        "sending fast-path files: '{first_name}' ({} bytes)",
+        total_size
+    );
 
     let size_str = file_clipboard::format_bytes(total_size);
     let start_msg = if files.len() == 1 {
@@ -305,12 +339,14 @@ pub async fn send_fast_transfer(
         });
     }
 
-    sender.send(&Message::FileTransferOffer {
-        transfer_id: transfer_id.clone(),
-        files: files.clone(),
-        total_size,
-        is_background: false,
-    }).await?;
+    sender
+        .send(&Message::FileTransferOffer {
+            transfer_id: transfer_id.clone(),
+            files: files.clone(),
+            total_size,
+            is_background: false,
+        })
+        .await?;
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total_sent = 0u64;
@@ -326,20 +362,26 @@ pub async fn send_fast_transfer(
                 break;
             }
             let is_last = offset + (n as u64) >= file_len;
-            sender.send(&Message::FileTransferChunk {
-                transfer_id: transfer_id.clone(),
-                file_index: idx,
-                offset,
-                data: buf[..n].to_vec(),
-                is_last_chunk: is_last,
-            }).await?;
+            sender
+                .send(&Message::FileTransferChunk {
+                    transfer_id: transfer_id.clone(),
+                    file_index: idx,
+                    offset,
+                    data: buf[..n].to_vec(),
+                    is_last_chunk: is_last,
+                })
+                .await?;
 
             offset += n as u64;
             total_sent += n as u64;
 
             {
                 let mut s = ipc_state.lock().unwrap();
-                if let Some(t) = s.active_transfers.iter_mut().find(|t| t.transfer_id == transfer_id) {
+                if let Some(t) = s
+                    .active_transfers
+                    .iter_mut()
+                    .find(|t| t.transfer_id == transfer_id)
+                {
                     t.bytes_transferred = total_sent;
                 }
             }
@@ -348,17 +390,24 @@ pub async fn send_fast_transfer(
         }
     }
 
-    sender.send(&Message::FileTransferDone { transfer_id: transfer_id.clone() }).await?;
+    sender
+        .send(&Message::FileTransferDone {
+            transfer_id: transfer_id.clone(),
+        })
+        .await?;
 
     {
         let mut s = ipc_state.lock().unwrap();
         s.active_transfers.retain(|t| t.transfer_id != transfer_id);
-        s.transfer_history.insert(0, TransferHistoryEntry {
-            filename: first_name.clone(),
-            total_bytes: total_size,
-            completed_at: current_timestamp(),
-            is_receiving: false,
-        });
+        s.transfer_history.insert(
+            0,
+            TransferHistoryEntry {
+                filename: first_name.clone(),
+                total_bytes: total_size,
+                completed_at: current_timestamp(),
+                is_receiving: false,
+            },
+        );
         if s.transfer_history.len() > 15 {
             s.transfer_history.truncate(15);
         }
@@ -384,8 +433,14 @@ pub async fn send_fast_transfer_to_channel(
     tx: &tokio::sync::mpsc::Sender<Message>,
     ipc_state: &SharedState,
 ) -> anyhow::Result<()> {
-    let first_name = files.first().map(|f| f.filename.clone()).unwrap_or_else(|| "files".into());
-    info!("sending fast-path files via channel: '{first_name}' ({} bytes)", total_size);
+    let first_name = files
+        .first()
+        .map(|f| f.filename.clone())
+        .unwrap_or_else(|| "files".into());
+    info!(
+        "sending fast-path files via channel: '{first_name}' ({} bytes)",
+        total_size
+    );
 
     let size_str = file_clipboard::format_bytes(total_size);
     let start_msg = if files.len() == 1 {
@@ -406,12 +461,14 @@ pub async fn send_fast_transfer_to_channel(
         });
     }
 
-    let _ = tx.send(Message::FileTransferOffer {
-        transfer_id: transfer_id.clone(),
-        files: files.clone(),
-        total_size,
-        is_background: false,
-    }).await;
+    let _ = tx
+        .send(Message::FileTransferOffer {
+            transfer_id: transfer_id.clone(),
+            files: files.clone(),
+            total_size,
+            is_background: false,
+        })
+        .await;
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total_sent = 0u64;
@@ -427,20 +484,26 @@ pub async fn send_fast_transfer_to_channel(
                 break;
             }
             let is_last = offset + (n as u64) >= file_len;
-            let _ = tx.send(Message::FileTransferChunk {
-                transfer_id: transfer_id.clone(),
-                file_index: idx,
-                offset,
-                data: buf[..n].to_vec(),
-                is_last_chunk: is_last,
-            }).await;
+            let _ = tx
+                .send(Message::FileTransferChunk {
+                    transfer_id: transfer_id.clone(),
+                    file_index: idx,
+                    offset,
+                    data: buf[..n].to_vec(),
+                    is_last_chunk: is_last,
+                })
+                .await;
 
             offset += n as u64;
             total_sent += n as u64;
 
             {
                 let mut s = ipc_state.lock().unwrap();
-                if let Some(t) = s.active_transfers.iter_mut().find(|t| t.transfer_id == transfer_id) {
+                if let Some(t) = s
+                    .active_transfers
+                    .iter_mut()
+                    .find(|t| t.transfer_id == transfer_id)
+                {
                     t.bytes_transferred = total_sent;
                 }
             }
@@ -449,23 +512,33 @@ pub async fn send_fast_transfer_to_channel(
         }
     }
 
-    let _ = tx.send(Message::FileTransferDone { transfer_id: transfer_id.clone() }).await;
+    let _ = tx
+        .send(Message::FileTransferDone {
+            transfer_id: transfer_id.clone(),
+        })
+        .await;
 
     {
         let mut s = ipc_state.lock().unwrap();
         s.active_transfers.retain(|t| t.transfer_id != transfer_id);
-        s.transfer_history.insert(0, TransferHistoryEntry {
-            filename: first_name.clone(),
-            total_bytes: total_size,
-            completed_at: current_timestamp(),
-            is_receiving: false,
-        });
+        s.transfer_history.insert(
+            0,
+            TransferHistoryEntry {
+                filename: first_name.clone(),
+                total_bytes: total_size,
+                completed_at: current_timestamp(),
+                is_receiving: false,
+            },
+        );
         if s.transfer_history.len() > 15 {
             s.transfer_history.truncate(15);
         }
     }
 
-    info!("fast-path channel transfer completed ({} bytes)", total_size);
+    info!(
+        "fast-path channel transfer completed ({} bytes)",
+        total_size
+    );
     let done_msg = if files.len() == 1 {
         format!("✅ Envoi terminé : '{first_name}'")
     } else {
@@ -484,8 +557,14 @@ pub fn spawn_background_sender(
     ipc_state: SharedState,
 ) {
     let transfer_id = uuid::Uuid::new_v4().to_string();
-    let first_name = files.first().map(|f| f.filename.clone()).unwrap_or_else(|| "files".into());
-    info!("spawning dedicated background file sender for '{first_name}' ({} bytes) to {peer_addr}", total_size);
+    let first_name = files
+        .first()
+        .map(|f| f.filename.clone())
+        .unwrap_or_else(|| "files".into());
+    info!(
+        "spawning dedicated background file sender for '{first_name}' ({} bytes) to {peer_addr}",
+        total_size
+    );
 
     let size_str = file_clipboard::format_bytes(total_size);
     let start_msg = if files.len() == 1 {
@@ -513,7 +592,11 @@ pub fn spawn_background_sender(
         match manguesechee_network::connect(&peer_addr).await {
             Ok(mut transport) => {
                 let local_tls = ipc_state.lock().unwrap().tls_enabled;
-                let _ = transport.send(&Message::StartTls { requested: local_tls }).await;
+                let _ = transport
+                    .send(&Message::StartTls {
+                        requested: local_tls,
+                    })
+                    .await;
                 if let Ok(Message::StartTlsAck { accept: true }) = transport.receive().await {
                     if let Ok(client_config) = manguesechee_network::tls::create_client_config() {
                         let host = peer_addr.split(':').next().unwrap_or("manguesechee.local");
@@ -527,8 +610,12 @@ pub fn spawn_background_sender(
                     disk_paths,
                     total_size,
                     &ipc_state,
-                ).await {
-                    Ok(()) => { stream_ok = true; }
+                )
+                .await
+                {
+                    Ok(()) => {
+                        stream_ok = true;
+                    }
                     Err(e) => warn!("background file transfer failed: {e:#}"),
                 }
                 let _ = transport.close().await;
@@ -546,12 +633,15 @@ pub fn spawn_background_sender(
             };
             file_clipboard::show_notification("Manguesechee", &done_msg);
 
-            s.transfer_history.insert(0, TransferHistoryEntry {
-                filename: first_name,
-                total_bytes: total_size,
-                completed_at: current_timestamp(),
-                is_receiving: false,
-            });
+            s.transfer_history.insert(
+                0,
+                TransferHistoryEntry {
+                    filename: first_name,
+                    total_bytes: total_size,
+                    completed_at: current_timestamp(),
+                    is_receiving: false,
+                },
+            );
             if s.transfer_history.len() > 15 {
                 s.transfer_history.truncate(15);
             }
@@ -568,15 +658,21 @@ async fn run_background_stream(
     ipc_state: &SharedState,
 ) -> anyhow::Result<()> {
     // 1. Handshake as FileChannel
-    transport.send(&Message::FileChannelInit { transfer_id: transfer_id.clone() }).await?;
+    transport
+        .send(&Message::FileChannelInit {
+            transfer_id: transfer_id.clone(),
+        })
+        .await?;
 
     // 2. Offer
-    transport.send(&Message::FileTransferOffer {
-        transfer_id: transfer_id.clone(),
-        files,
-        total_size,
-        is_background: true,
-    }).await?;
+    transport
+        .send(&Message::FileTransferOffer {
+            transfer_id: transfer_id.clone(),
+            files,
+            total_size,
+            is_background: true,
+        })
+        .await?;
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total_sent = 0u64;
@@ -593,20 +689,26 @@ async fn run_background_stream(
                 break;
             }
             let is_last = offset + (n as u64) >= file_len;
-            transport.send(&Message::FileTransferChunk {
-                transfer_id: transfer_id.clone(),
-                file_index: idx,
-                offset,
-                data: buf[..n].to_vec(),
-                is_last_chunk: is_last,
-            }).await?;
+            transport
+                .send(&Message::FileTransferChunk {
+                    transfer_id: transfer_id.clone(),
+                    file_index: idx,
+                    offset,
+                    data: buf[..n].to_vec(),
+                    is_last_chunk: is_last,
+                })
+                .await?;
 
             offset += n as u64;
             total_sent += n as u64;
 
             {
                 let mut s = ipc_state.lock().unwrap();
-                if let Some(t) = s.active_transfers.iter_mut().find(|t| t.transfer_id == transfer_id) {
+                if let Some(t) = s
+                    .active_transfers
+                    .iter_mut()
+                    .find(|t| t.transfer_id == transfer_id)
+                {
                     t.bytes_transferred = total_sent;
                 }
             }
@@ -618,7 +720,9 @@ async fn run_background_stream(
     }
 
     // 4. Complete
-    transport.send(&Message::FileTransferDone { transfer_id }).await?;
+    transport
+        .send(&Message::FileTransferDone { transfer_id })
+        .await?;
     info!("background stream finished ({} bytes)", total_size);
     Ok(())
 }
@@ -637,7 +741,12 @@ pub async fn handle_incoming_file_channel(
 
     loop {
         match transport.receive().await {
-            Ok(Message::FileTransferOffer { transfer_id, files, total_size, is_background }) => {
+            Ok(Message::FileTransferOffer {
+                transfer_id,
+                files,
+                total_size,
+                is_background,
+            }) => {
                 if transfer_id != init_transfer_id {
                     warn!(
                         "file channel: offer transfer_id {transfer_id:?} does not match \
@@ -647,7 +756,13 @@ pub async fn handle_incoming_file_channel(
                 }
                 receiver.handle_offer(transfer_id, files, total_size, is_background, &ipc_state);
             }
-            Ok(Message::FileTransferChunk { transfer_id, file_index, offset, data, is_last_chunk: _ }) => {
+            Ok(Message::FileTransferChunk {
+                transfer_id,
+                file_index,
+                offset,
+                data,
+                is_last_chunk: _,
+            }) => {
                 receiver.handle_chunk(&transfer_id, file_index, offset, &data, &ipc_state);
             }
             Ok(Message::FileTransferDone { transfer_id }) => {
@@ -669,7 +784,10 @@ pub async fn handle_incoming_file_channel(
 
 fn current_timestamp() -> String {
     let now = std::time::SystemTime::now();
-    let since = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let since = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let hours = (since / 3600) % 24;
     let minutes = (since / 60) % 60;
     let seconds = since % 60;

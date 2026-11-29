@@ -30,7 +30,15 @@ pub async fn run(
                             peer.name, peer.display_name, peer.id, peer.address
                         );
 
-                        resolve_name_collision(&peer, &name, &id, port, &mut s, &disc, &broadcast_tx);
+                        resolve_name_collision(
+                            &peer,
+                            &name,
+                            &id,
+                            port,
+                            &mut s,
+                            &disc,
+                            &broadcast_tx,
+                        );
                         register_or_update_discovered_peer(&peer, &mut s);
                     }
                 }
@@ -96,8 +104,8 @@ fn register_or_update_discovered_peer(
     state: &mut crate::ipc_server::AgentState,
 ) {
     let known_store = crate::session::load_known_peers().unwrap_or_default();
-    let is_paired = known_store.contains(&peer.id)
-        || known_store.peers.iter().any(|p| p.name == peer.name);
+    let is_paired =
+        known_store.contains(&peer.id) || known_store.peers.iter().any(|p| p.name == peer.name);
 
     if let Some(existing) = state
         .peers

@@ -15,8 +15,8 @@
 //!   --width     <px>        Screen width    (default from config: 1920)
 //!   --height    <px>        Screen height   (default from config: 1080)
 
-mod clipboard;
 mod client;
+mod clipboard;
 mod discovery;
 mod edge;
 mod file_clipboard;
@@ -40,14 +40,13 @@ struct AgentIdentity {
 }
 
 struct Opts {
-    port:          u16,
-    peer_addr:     Option<String>,
-    mouse_path:    Option<PathBuf>,
+    port: u16,
+    peer_addr: Option<String>,
+    mouse_path: Option<PathBuf>,
     keyboard_path: Option<PathBuf>,
-    screen_width:  u32,
+    screen_width: u32,
     screen_height: u32,
 }
-
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -74,25 +73,33 @@ async fn main() -> anyhow::Result<()> {
     let known_store = session::load_known_peers().unwrap_or_default();
     let initial_peers = build_initial_peers(&cfg, &known_store);
 
-    let ipc_state: ipc_server::SharedState = Arc::new(std::sync::Mutex::new(
-        ipc_server::AgentState {
-            local_name:            identity.name.clone(),
-            local_display_name:    identity.display_name.clone(),
-            discovery:             cfg.network.discovery,
+    let ipc_state: ipc_server::SharedState =
+        Arc::new(std::sync::Mutex::new(ipc_server::AgentState {
+            local_name: identity.name.clone(),
+            local_display_name: identity.display_name.clone(),
+            discovery: cfg.network.discovery,
             file_transfer_enabled: cfg.clipboard.files_enabled,
-            tls_enabled:           cfg.network.tls,
-            peers:                 initial_peers,
+            tls_enabled: cfg.network.tls,
+            peers: initial_peers,
             ..Default::default()
-        }
-    ));
+        }));
 
     let (connect_tx, connect_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (broadcast_tx, _) = tokio::sync::broadcast::channel::<manguesechee_core::protocol::Message>(16);
+    let (broadcast_tx, _) =
+        tokio::sync::broadcast::channel::<manguesechee_core::protocol::Message>(16);
 
-    spawn_ipc_server(Arc::clone(&ipc_state), connect_tx.clone(), broadcast_tx.clone());
-    spawn_discovery(identity.clone(), opts.port, Arc::clone(&ipc_state), broadcast_tx.clone());
+    spawn_ipc_server(
+        Arc::clone(&ipc_state),
+        connect_tx.clone(),
+        broadcast_tx.clone(),
+    );
+    spawn_discovery(
+        identity.clone(),
+        opts.port,
+        Arc::clone(&ipc_state),
+        broadcast_tx.clone(),
+    );
 
-   
     let listener = manguesechee_network::listen(opts.port)
         .await
         .context("failed to start listener")?;
@@ -123,34 +130,52 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&ipc_state),
         connect_tx,
         broadcast_tx,
-    ).await;
+    )
+    .await;
 
     Ok(())
 }
 
-
 fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
-    let mut port          = cfg.network.port;
-    let mut peer_addr     = None;
-    let mut mouse_path    = cfg.input.mouse_device.as_deref().map(PathBuf::from);
+    let mut port = cfg.network.port;
+    let mut peer_addr = None;
+    let mut mouse_path = cfg.input.mouse_device.as_deref().map(PathBuf::from);
     let mut keyboard_path = cfg.input.keyboard_device.as_deref().map(PathBuf::from);
-    let mut cli_width     = None;
-    let mut cli_height    = None;
+    let mut cli_width = None;
+    let mut cli_height = None;
     let mut i = 1;
 
     while i < args.len() {
         match args[i].as_str() {
-            "--port"     => { i += 1; if let Some(v) = args.get(i) { port          = v.parse().unwrap_or(port); } }
-            "--connect"  => { i += 1; peer_addr     = args.get(i).cloned(); }
-            "--mouse"    => { i += 1; mouse_path    = args.get(i).map(PathBuf::from); }
-            "--keyboard" => { i += 1; keyboard_path = args.get(i).map(PathBuf::from); }
-            "--width"    => {
+            "--port" => {
                 i += 1;
-                if let Some(v) = args.get(i) { cli_width  = v.parse().ok(); }
+                if let Some(v) = args.get(i) {
+                    port = v.parse().unwrap_or(port);
+                }
             }
-            "--height"   => {
+            "--connect" => {
                 i += 1;
-                if let Some(v) = args.get(i) { cli_height = v.parse().ok(); }
+                peer_addr = args.get(i).cloned();
+            }
+            "--mouse" => {
+                i += 1;
+                mouse_path = args.get(i).map(PathBuf::from);
+            }
+            "--keyboard" => {
+                i += 1;
+                keyboard_path = args.get(i).map(PathBuf::from);
+            }
+            "--width" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cli_width = v.parse().ok();
+                }
+            }
+            "--height" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cli_height = v.parse().ok();
+                }
             }
             _ => {}
         }
@@ -164,23 +189,35 @@ fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
             (w, h)
         }
         _ => {
-            let fw = if cfg.screen.width > 0 { cfg.screen.width } else { 1920 };
-            let fh = if cfg.screen.height > 0 { cfg.screen.height } else { 1080 };
+            let fw = if cfg.screen.width > 0 {
+                cfg.screen.width
+            } else {
+                1920
+            };
+            let fh = if cfg.screen.height > 0 {
+                cfg.screen.height
+            } else {
+                1080
+            };
             info!("screen detection unavailable, using fallback dimensions from config: {fw}×{fh}");
             (fw, fh)
         }
     };
 
-    let screen_width  = cli_width.unwrap_or(detected_width);
+    let screen_width = cli_width.unwrap_or(detected_width);
     let screen_height = cli_height.unwrap_or(detected_height);
 
-    let peer_addr = peer_addr.or_else(|| {
-        cfg.peers.iter().find_map(|p| p.address.clone())
-    });
+    let peer_addr = peer_addr.or_else(|| cfg.peers.iter().find_map(|p| p.address.clone()));
 
-    Opts { port, peer_addr, mouse_path, keyboard_path, screen_width, screen_height }
+    Opts {
+        port,
+        peer_addr,
+        mouse_path,
+        keyboard_path,
+        screen_width,
+        screen_height,
+    }
 }
-
 
 fn resolve_identity(cfg: &config::Config) -> AgentIdentity {
     let id = if cfg.device.id.trim().is_empty() {
@@ -253,7 +290,7 @@ fn spawn_discovery(
             state,
             broadcast_tx,
         )
-            .await;
+        .await;
     });
 }
 
@@ -310,7 +347,7 @@ fn spawn_connect_manager(
                     Arc::clone(&state),
                     b_tx,
                 )
-                    .await
+                .await
                 {
                     tracing::error!("controller session to {addr} failed: {e:#}");
                     state.lock().unwrap().last_error =
@@ -322,9 +359,11 @@ fn spawn_connect_manager(
                 let should_retry = {
                     let s = state.lock().unwrap();
                     !s.disconnect_requested
-                        && s.peers
-                        .iter()
-                        .any(|p| p.address == addr || addr.contains(&p.address) || p.address.contains(&addr))
+                        && s.peers.iter().any(|p| {
+                            p.address == addr
+                                || addr.contains(&p.address)
+                                || p.address.contains(&addr)
+                        })
                 };
                 if should_retry {
                     info!("will retry controller connection to {addr} in 3 seconds…");

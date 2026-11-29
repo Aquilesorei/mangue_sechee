@@ -16,12 +16,13 @@ use tokio::{
 
 const MAX_FRAME: usize = 64 * 1024 * 1024; // 64 MiB — large enough for FileTransferOffer with thousands of entries
 
-
 async fn write_msg(w: &mut (impl AsyncWriteExt + Unpin), msg: &Message) -> anyhow::Result<()> {
     let bytes = bincode::serde::encode_to_vec(msg, bincode::config::standard())
         .context("encode message")?;
     let len = bytes.len() as u32;
-    w.write_all(&len.to_be_bytes()).await.context("write length")?;
+    w.write_all(&len.to_be_bytes())
+        .await
+        .context("write length")?;
     w.write_all(&bytes).await.context("write payload")?;
     Ok(())
 }
@@ -37,7 +38,6 @@ async fn read_msg(r: &mut (impl AsyncReadExt + Unpin)) -> anyhow::Result<Message
         .context("decode message")?;
     Ok(msg)
 }
-
 
 #[async_trait]
 pub trait Transport: Send {
@@ -109,7 +109,9 @@ impl TcpTransport {
                 }
             }
         }
-        Self { stream: Some(ConnectionStream::Plain(stream)) }
+        Self {
+            stream: Some(ConnectionStream::Plain(stream)),
+        }
     }
 
     pub fn is_tls(&self) -> bool {
@@ -130,8 +132,12 @@ impl TcpTransport {
             ConnectionStream::Plain(tcp) => {
                 let connector = tokio_rustls::TlsConnector::from(config);
                 let server_name = rustls::pki_types::ServerName::try_from(domain.to_string())
-                    .unwrap_or_else(|_| rustls::pki_types::ServerName::try_from("manguesechee.local").unwrap());
-                let tls = connector.connect(server_name, tcp).await
+                    .unwrap_or_else(|_| {
+                        rustls::pki_types::ServerName::try_from("manguesechee.local").unwrap()
+                    });
+                let tls = connector
+                    .connect(server_name, tcp)
+                    .await
                     .context("TLS client handshake failed")?;
                 self.stream = Some(ConnectionStream::TlsClient(tls));
                 Ok(())
@@ -152,7 +158,9 @@ impl TcpTransport {
         match s {
             ConnectionStream::Plain(tcp) => {
                 let acceptor = tokio_rustls::TlsAcceptor::from(config);
-                let tls = acceptor.accept(tcp).await
+                let tls = acceptor
+                    .accept(tcp)
+                    .await
                     .context("TLS server handshake failed")?;
                 self.stream = Some(ConnectionStream::TlsServer(tls));
                 Ok(())
@@ -171,22 +179,34 @@ impl TcpTransport {
             ConnectionStream::Plain(tcp) => {
                 let (r, w) = tcp.into_split();
                 (
-                    TcpSender { write: StreamWriter::Plain(w) },
-                    TcpReceiver { read: StreamReader::Plain(r) },
+                    TcpSender {
+                        write: StreamWriter::Plain(w),
+                    },
+                    TcpReceiver {
+                        read: StreamReader::Plain(r),
+                    },
                 )
             }
             ConnectionStream::TlsClient(tls) => {
                 let (r, w) = split(tls);
                 (
-                    TcpSender { write: StreamWriter::TlsClient(w) },
-                    TcpReceiver { read: StreamReader::TlsClient(r) },
+                    TcpSender {
+                        write: StreamWriter::TlsClient(w),
+                    },
+                    TcpReceiver {
+                        read: StreamReader::TlsClient(r),
+                    },
                 )
             }
             ConnectionStream::TlsServer(tls) => {
                 let (r, w) = split(tls);
                 (
-                    TcpSender { write: StreamWriter::TlsServer(w) },
-                    TcpReceiver { read: StreamReader::TlsServer(r) },
+                    TcpSender {
+                        write: StreamWriter::TlsServer(w),
+                    },
+                    TcpReceiver {
+                        read: StreamReader::TlsServer(r),
+                    },
                 )
             }
         }
@@ -224,7 +244,6 @@ impl Transport for TcpTransport {
         Ok(())
     }
 }
-
 
 pub enum StreamWriter {
     Plain(OwnedWriteHalf),

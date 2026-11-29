@@ -94,7 +94,6 @@ pub async fn run(
     }
 }
 
-
 async fn negotiate_tls_and_identity(
     mut transport: TcpTransport,
     peer_addr: SocketAddr,
@@ -117,8 +116,7 @@ async fn negotiate_tls_and_identity(
                 info!("upgrading incoming connection from {peer_addr} to TLS");
                 let (certs, key) =
                     manguesechee_network::tls::load_or_generate_identity(local_name)?;
-                let server_config =
-                    manguesechee_network::tls::create_server_config(certs, key)?;
+                let server_config = manguesechee_network::tls::create_server_config(certs, key)?;
                 transport.upgrade_to_tls_server(server_config).await?;
                 info!("🔒 TLS encryption established with incoming peer {peer_addr}");
                 ipc_state.lock().unwrap().tls_active = true;
@@ -131,7 +129,9 @@ async fn negotiate_tls_and_identity(
 
             match transport.receive().await? {
                 Message::FileChannelInit { transfer_id } => {
-                    info!("incoming dedicated file channel from {peer_addr} (transfer {transfer_id})");
+                    info!(
+                        "incoming dedicated file channel from {peer_addr} (transfer {transfer_id})"
+                    );
                     crate::file_transfer::handle_incoming_file_channel(
                         transport,
                         transfer_id,
@@ -202,7 +202,6 @@ async fn negotiate_tls_and_identity(
     )))
 }
 
-
 async fn perform_pairing_server(
     transport: &mut TcpTransport,
     peer: &PeerIdentity,
@@ -268,7 +267,6 @@ async fn perform_pairing_server(
     }
 }
 
-
 fn register_peer_and_auto_connect(
     peer_addr: SocketAddr,
     port: u16,
@@ -301,8 +299,7 @@ fn register_peer_and_auto_connect(
                     cfg.peers
                         .iter()
                         .find(|p| {
-                            p.address.as_deref().unwrap_or("").contains(&peer_ip)
-                                || p.id == peer.id
+                            p.address.as_deref().unwrap_or("").contains(&peer_ip) || p.id == peer.id
                         })
                         .map(|p| p.position.clone())
                 })
@@ -350,7 +347,6 @@ fn register_peer_and_auto_connect(
 
     peer_target_addr
 }
-
 
 fn spawn_outbound_sender(
     mut sender: TcpSender,
@@ -417,7 +413,6 @@ fn spawn_outbound_sender(
     });
 }
 
-
 struct ServerLoopContext<'a> {
     edge: &'a mut EdgeDetector,
     devices: &'a mut VirtualDevices,
@@ -436,10 +431,7 @@ struct ServerLoopContext<'a> {
     clipboard_enabled: bool,
 }
 
-fn handle_server_message(
-    msg: Message,
-    ctx: &mut ServerLoopContext<'_>,
-) -> anyhow::Result<bool> {
+fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyhow::Result<bool> {
     match msg {
         Message::EdgeCrossed { edge: entry, ratio } => {
             let return_edge = entry.opposite();
@@ -488,7 +480,10 @@ fn handle_server_message(
             if let InputEvent::Key { key, pressed } = &event {
                 if key.is_ctrl() {
                     *ctx.ctrl_held = *pressed;
-                } else if *pressed && *key == manguesechee_core::events::KeyCode::KEY_V && *ctx.ctrl_held {
+                } else if *pressed
+                    && *key == manguesechee_core::events::KeyCode::KEY_V
+                    && *ctx.ctrl_held
+                {
                     crate::file_transfer::notify_premature_paste_if_transferring(ctx.ipc_state);
                 }
             }
@@ -523,7 +518,9 @@ fn handle_server_message(
                     ctx.ipc_state,
                 );
             } else {
-                warn!("incoming file transfer offer {transfer_id} ignored — file transfer disabled");
+                warn!(
+                    "incoming file transfer offer {transfer_id} ignored — file transfer disabled"
+                );
             }
         }
 
@@ -593,9 +590,7 @@ fn handle_server_message(
             {
                 let mut s = ctx.ipc_state.lock().unwrap();
                 for p in &mut s.peers {
-                    if p.address.contains(ctx.peer_ip)
-                        || p.name == name
-                        || p.name == ctx.peer_name
+                    if p.address.contains(ctx.peer_ip) || p.name == name || p.name == ctx.peer_name
                     {
                         p.display_name = display_name.clone();
                     }
@@ -639,7 +634,8 @@ async fn run_server_event_loop(
 
     loop {
         let msg = if *ctx.has_control {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), receiver.receive()).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), receiver.receive()).await
+            {
                 Ok(Ok(m)) => m,
                 Ok(Err(e)) => {
                     info!("peer connection closed: {e:#}");
@@ -669,7 +665,6 @@ async fn run_server_event_loop(
     Ok(())
 }
 
-
 async fn handle(
     stream: TcpStream,
     peer_addr: SocketAddr,
@@ -692,7 +687,8 @@ async fn handle(
         &local_display_name,
         &ipc_state,
     )
-    .await? else {
+    .await?
+    else {
         return Ok(());
     };
 

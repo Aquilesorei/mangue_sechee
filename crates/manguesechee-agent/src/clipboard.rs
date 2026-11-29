@@ -1,4 +1,3 @@
-
 use arboard::Clipboard;
 use manguesechee_core::protocol::Message;
 use std::sync::Mutex;
@@ -102,7 +101,10 @@ pub fn ensure_display_env() {
                 for entry in entries.flatten() {
                     let file_name = entry.file_name();
                     let name = file_name.to_string_lossy();
-                    if name.starts_with("xauth_") || name.ends_with(".xauth") || name == "Xauthority" {
+                    if name.starts_with("xauth_")
+                        || name.ends_with(".xauth")
+                        || name == "Xauthority"
+                    {
                         std::env::set_var("XAUTHORITY", entry.path().to_string_lossy().as_ref());
                         break;
                     }
@@ -196,7 +198,13 @@ pub fn get_text() -> Option<String> {
         }
 
         if let Ok(output) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", "x-special/gnome-copied-files", "-o"])
+            .args([
+                "-selection",
+                "clipboard",
+                "-t",
+                "x-special/gnome-copied-files",
+                "-o",
+            ])
             .output()
         {
             if output.status.success() && !output.stdout.is_empty() {
@@ -335,7 +343,6 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
     }
 }
 
-
 /// Spawn a continuous background watcher that monitors local clipboard changes
 /// and sends `Message::ClipboardSync` over `tx`. Automatically stops when `tx` is closed.
 pub fn spawn_watcher(tx: mpsc::Sender<Message>) {
@@ -347,8 +354,14 @@ pub fn spawn_watcher(tx: mpsc::Sender<Message>) {
 
         loop {
             if let Some(current) = get_text() {
-                if !current.is_empty() && current.len() <= MAX_CLIPBOARD_BYTES && !is_already_synced(&current) {
-                    info!("clipboard changed locally ({} bytes) -> sending ClipboardSync", current.len());
+                if !current.is_empty()
+                    && current.len() <= MAX_CLIPBOARD_BYTES
+                    && !is_already_synced(&current)
+                {
+                    info!(
+                        "clipboard changed locally ({} bytes) -> sending ClipboardSync",
+                        current.len()
+                    );
                     mark_synced(&current);
                     let msg = Message::ClipboardSync { text: current };
                     if tx.blocking_send(msg).is_err() {

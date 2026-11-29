@@ -1,8 +1,8 @@
 //! Persistent configuration loaded from `~/.config/manguesechee/config.toml`.
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use anyhow::Context;
 
 fn default_theme() -> String {
     "dark".to_string()
@@ -11,32 +11,31 @@ fn default_theme() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub device:    DeviceConfig,
-    pub network:   NetworkConfig,
-    pub input:     InputConfig,
-    pub hotkeys:   HotkeyConfig,
+    pub device: DeviceConfig,
+    pub network: NetworkConfig,
+    pub input: InputConfig,
+    pub hotkeys: HotkeyConfig,
     pub clipboard: ClipboardConfig,
-    pub screen:    ScreenConfig,
-    pub peers:     Vec<PeerConfig>,
+    pub screen: ScreenConfig,
+    pub peers: Vec<PeerConfig>,
     #[serde(default = "default_theme")]
-    pub theme:     String,
+    pub theme: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            device:    DeviceConfig::default(),
-            network:   NetworkConfig::default(),
-            input:     InputConfig::default(),
-            hotkeys:   HotkeyConfig::default(),
+            device: DeviceConfig::default(),
+            network: NetworkConfig::default(),
+            input: InputConfig::default(),
+            hotkeys: HotkeyConfig::default(),
             clipboard: ClipboardConfig::default(),
-            screen:    ScreenConfig::default(),
-            peers:     Vec::new(),
-            theme:     "dark".to_string(),
+            screen: ScreenConfig::default(),
+            peers: Vec::new(),
+            theme: "dark".to_string(),
         }
     }
 }
-
 
 fn default_display_name() -> String {
     crate::names::generate_random_name()
@@ -45,18 +44,18 @@ fn default_display_name() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceConfig {
-    pub name:         String,
+    pub name: String,
     #[serde(default = "default_display_name")]
     pub display_name: String,
-    pub id:           String,
+    pub id: String,
 }
 
 impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
-            name:         hostname(),
+            name: hostname(),
             display_name: crate::names::generate_random_name(),
-            id:           uuid::Uuid::new_v4().to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
         }
     }
 }
@@ -65,37 +64,41 @@ impl Default for DeviceConfig {
 #[serde(default)]
 pub struct NetworkConfig {
     pub discovery: bool,
-    pub port:      u16,
-    pub tls:       bool,
+    pub port: u16,
+    pub tls: bool,
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self { discovery: true, port: 24800, tls: false }
+        Self {
+            discovery: true,
+            port: 24800,
+            tls: false,
+        }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputConfig {
-    pub enabled:                 bool,
-    pub mouse_device:            Option<String>,
-    pub keyboard_device:         Option<String>,
-    pub switch_delay_ms:         u32,
-    pub corner_deadzone_px:      u32,
-    pub cursor_locked:           bool,
+    pub enabled: bool,
+    pub mouse_device: Option<String>,
+    pub keyboard_device: Option<String>,
+    pub switch_delay_ms: u32,
+    pub corner_deadzone_px: u32,
+    pub cursor_locked: bool,
     pub edge_velocity_threshold: u32,
 }
 
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            enabled:                 true,
-            mouse_device:            None,
-            keyboard_device:         None,
-            switch_delay_ms:         0,
-            corner_deadzone_px:      50,
-            cursor_locked:           false,
+            enabled: true,
+            mouse_device: None,
+            keyboard_device: None,
+            switch_delay_ms: 0,
+            corner_deadzone_px: 50,
+            cursor_locked: false,
             edge_velocity_threshold: 20,
         }
     }
@@ -104,19 +107,19 @@ impl Default for InputConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct HotkeyConfig {
-    pub enabled:            bool,
+    pub enabled: bool,
     pub toggle_cursor_lock: String,
-    pub switch_screen:      String,
-    pub emergency_escape:   String,
+    pub switch_screen: String,
+    pub emergency_escape: String,
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            enabled:            true,
+            enabled: true,
             toggle_cursor_lock: "ScrollLock".to_string(),
-            switch_screen:      "Ctrl+Alt+Tab".to_string(),
-            emergency_escape:   "Ctrl+Alt+Escape".to_string(),
+            switch_screen: "Ctrl+Alt+Tab".to_string(),
+            emergency_escape: "Ctrl+Alt+Escape".to_string(),
         }
     }
 }
@@ -141,17 +144,19 @@ impl Default for ClipboardConfig {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenConfig {
-    pub width:  u32,
+    pub width: u32,
     pub height: u32,
 }
 
 impl Default for ScreenConfig {
     fn default() -> Self {
-        Self { width: 1920, height: 1080 }
+        Self {
+            width: 1920,
+            height: 1080,
+        }
     }
 }
 
@@ -165,23 +170,27 @@ pub enum EdgeAlignment {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PeerConfig {
-    pub id:           String,
+    pub id: String,
     #[serde(default)]
-    pub name:         Option<String>,
+    pub name: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
-    pub address:      Option<String>,  // host:port — optional if using discovery
-    pub position:     String,          // "left" | "right" | "above" | "below"
+    pub address: Option<String>, // host:port — optional if using discovery
+    pub position: String,        // "left" | "right" | "above" | "below"
     #[serde(default)]
-    pub grid_x:       Option<i32>,
+    pub grid_x: Option<i32>,
     #[serde(default)]
-    pub grid_y:       Option<i32>,
+    pub grid_y: Option<i32>,
     #[serde(default)]
-    pub alignment:    Option<String>, // "center" | "top" | "bottom"
+    pub alignment: Option<String>, // "center" | "top" | "bottom"
 }
 
 impl PeerConfig {
-    pub fn new(id: impl Into<String>, address: Option<String>, position: impl Into<String>) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        address: Option<String>,
+        position: impl Into<String>,
+    ) -> Self {
         let id_str = id.into();
         let disp = crate::names::format_display_name(None, &id_str);
         let pos = position.into();
@@ -203,7 +212,12 @@ impl PeerConfig {
         }
     }
 
-    pub fn with_coords(id: impl Into<String>, address: Option<String>, grid_x: i32, grid_y: i32) -> Self {
+    pub fn with_coords(
+        id: impl Into<String>,
+        address: Option<String>,
+        grid_x: i32,
+        grid_y: i32,
+    ) -> Self {
         let id_str = id.into();
         let disp = crate::names::format_display_name(None, &id_str);
         let position = match (grid_x, grid_y) {
@@ -258,14 +272,20 @@ impl PeerConfig {
     }
 
     pub fn edge_alignment(&self) -> EdgeAlignment {
-        match self.alignment.as_deref().unwrap_or("center").trim().to_lowercase().as_str() {
+        match self
+            .alignment
+            .as_deref()
+            .unwrap_or("center")
+            .trim()
+            .to_lowercase()
+            .as_str()
+        {
             "top" | "start" => EdgeAlignment::Top,
             "bottom" | "end" => EdgeAlignment::Bottom,
             _ => EdgeAlignment::Center,
         }
     }
 }
-
 
 pub fn config_path() -> PathBuf {
     dirs::config_dir()
@@ -279,23 +299,29 @@ pub fn load() -> anyhow::Result<Config> {
     if !path.exists() {
         return Ok(Config::default());
     }
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("read {}", path.display()))?;
-    let mut cfg: Config = toml::from_str(&text)
-        .with_context(|| format!("parse {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let mut cfg: Config =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
     let mut modified = false;
 
     if cfg.device.id.trim().is_empty() {
         cfg.device.id = uuid::Uuid::new_v4().to_string();
         modified = true;
     }
-    if cfg.device.display_name.trim().is_empty() || crate::names::is_raw_uuid(&cfg.device.display_name) {
+    if cfg.device.display_name.trim().is_empty()
+        || crate::names::is_raw_uuid(&cfg.device.display_name)
+    {
         cfg.device.display_name = crate::names::generate_random_name();
         modified = true;
     }
 
     for p in &mut cfg.peers {
-        if p.display_name.as_deref().map(|d| d.trim().is_empty() || crate::names::is_raw_uuid(d)).unwrap_or(true) {
+        if p.display_name
+            .as_deref()
+            .map(|d| d.trim().is_empty() || crate::names::is_raw_uuid(d))
+            .unwrap_or(true)
+        {
             p.display_name = Some(p.effective_display_name());
             modified = true;
         }
@@ -313,8 +339,7 @@ pub fn save(config: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent).context("create config dir")?;
     }
     let text = toml::to_string_pretty(config).context("serialize config")?;
-    std::fs::write(&path, text)
-        .with_context(|| format!("write {}", path.display()))
+    std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))
 }
 
 /// Write a default config file if none exists yet.

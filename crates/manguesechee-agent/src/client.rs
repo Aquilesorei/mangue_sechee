@@ -73,7 +73,6 @@ struct PeerIdentity {
     display_name: String,
 }
 
-
 async fn negotiate_tls(
     transport: &mut TcpTransport,
     addr: &str,
@@ -91,9 +90,7 @@ async fn negotiate_tls(
             info!("TLS accepted by peer; upgrading connection to TLS");
             let client_config = manguesechee_network::tls::create_client_config()?;
             let host = addr.split(':').next().unwrap_or("manguesechee.local");
-            transport
-                .upgrade_to_tls_client(client_config, host)
-                .await?;
+            transport.upgrade_to_tls_client(client_config, host).await?;
             info!("TLS encryption established with {addr}");
             true
         }
@@ -115,7 +112,6 @@ async fn negotiate_tls(
     ipc_state.lock().unwrap().tls_active = tls_active;
     Ok(())
 }
-
 
 async fn exchange_identity(
     transport: &mut TcpTransport,
@@ -151,7 +147,6 @@ async fn exchange_identity(
         other => anyhow::bail!("expected Identity, got {other:?}"),
     }
 }
-
 
 async fn perform_pairing(
     transport: &mut TcpTransport,
@@ -195,7 +190,10 @@ async fn perform_pairing(
         | Message::TopologySync { .. }
         | Message::ReturnControl { .. }
         | Message::Ping) => {
-            info!("peer '{}' ({}) already has us paired; auto-trusting peer", peer.name, peer.id);
+            info!(
+                "peer '{}' ({}) already has us paired; auto-trusting peer",
+                peer.name, peer.id
+            );
             known.add(peer.id.clone(), peer.name.clone());
             let _ = save_known_peers(&known);
             Ok(Some(session_msg))
@@ -203,7 +201,6 @@ async fn perform_pairing(
         other => anyhow::bail!("expected PairAccepted/Rejected, got {other:?}"),
     }
 }
-
 
 fn register_peer_in_ipc_and_config(
     ipc_state: &crate::ipc_server::SharedState,
@@ -282,7 +279,6 @@ fn register_peer_in_ipc_and_config(
         }
     }
 }
-
 
 async fn setup_capture_devices(
     mouse_path: Option<&PathBuf>,
@@ -418,7 +414,6 @@ fn spawn_capture_workers(
     (ev_rx, grab_mouse_tx, grab_keyboard_tx)
 }
 
-
 fn spawn_inbound_receiver(
     mut receiver: TcpReceiver,
     initial_msg: Option<Message>,
@@ -452,7 +447,9 @@ fn spawn_inbound_receiver(
                 }
                 Ok(Message::ReturnControl { edge, ratio }) => {
                     info!("← ReturnControl ({edge:?}, ratio={ratio:?})");
-                    let _ = inbound_tx.send(InboundSignal::ReturnControl(edge, ratio)).await;
+                    let _ = inbound_tx
+                        .send(InboundSignal::ReturnControl(edge, ratio))
+                        .await;
                 }
                 Ok(Message::FileTransferOffer {
                     transfer_id,
@@ -479,7 +476,13 @@ fn spawn_inbound_receiver(
                     data,
                     is_last_chunk: _,
                 }) => {
-                    file_receiver.handle_chunk(&transfer_id, file_index, offset, &data, &state_for_recv);
+                    file_receiver.handle_chunk(
+                        &transfer_id,
+                        file_index,
+                        offset,
+                        &data,
+                        &state_for_recv,
+                    );
                 }
                 Ok(Message::FileTransferDone { transfer_id }) => {
                     file_receiver.handle_done(&transfer_id, &state_for_recv);
@@ -583,7 +586,6 @@ fn spawn_inbound_receiver(
     inbound_rx
 }
 
-
 fn resolve_target_edge(
     ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>,
     addr: &str,
@@ -592,7 +594,12 @@ fn resolve_target_edge(
     let single_peer = s.peers.len() == 1;
     s.peers
         .iter()
-        .find(|p| single_peer || p.address == addr || addr.contains(&p.address) || p.address.contains(addr))
+        .find(|p| {
+            single_peer
+                || p.address == addr
+                || addr.contains(&p.address)
+                || p.address.contains(addr)
+        })
         .map(|p| match p.position.to_lowercase().as_str() {
             "left" => Edge::Left,
             "above" | "top" => Edge::Top,
@@ -656,7 +663,6 @@ async fn sync_clipboard_on_entry(
     }
 }
 
-
 struct ClientLoopContext<'a> {
     addr: &'a str,
     sender: &'a mut TcpSender,
@@ -681,8 +687,12 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
     let mut state = ControllerState::Local;
     let mut active_coord: (i32, i32) = (0, 0);
     let initial_locked = ctx.ipc_state.lock().unwrap().cursor_locked;
-    let mut edge = EdgeDetector::new(ctx.screen_width, ctx.screen_height)
-        .with_settings(ctx.deadzone_px, ctx.delay_ms, initial_locked, ctx.velocity_threshold);
+    let mut edge = EdgeDetector::new(ctx.screen_width, ctx.screen_height).with_settings(
+        ctx.deadzone_px,
+        ctx.delay_ms,
+        initial_locked,
+        ctx.velocity_threshold,
+    );
     let mut missed_pings: u32 = 0;
     let mut ping_interval = tokio::time::interval(Duration::from_secs(3));
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -692,10 +702,11 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
         .unwrap_or_default();
     let mut hotkey_matcher = HotkeyMatcher::from_config(&hotkey_cfg);
 
-    let get_grid = |ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>| -> GridTopology {
-        let s = ipc_state.lock().unwrap();
-        GridTopology::from_peer_infos(&s.peers)
-    };
+    let get_grid =
+        |ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>| -> GridTopology {
+            let s = ipc_state.lock().unwrap();
+            GridTopology::from_peer_infos(&s.peers)
+        };
 
     info!(
         "ready — move cursor to screen edge or use hotkeys to switch to peer (locked={initial_locked}, deadzone={}px, delay={}ms, velocity_thresh={}px)",
@@ -1159,7 +1170,6 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
     Ok(())
 }
 
-
 pub async fn connect_to(
     addr: &str,
     local_name: String,
@@ -1179,8 +1189,16 @@ pub async fn connect_to(
     let mut transport = connect(addr).await?;
 
     negotiate_tls(&mut transport, addr, &ipc_state).await?;
-    let peer = exchange_identity(&mut transport, &local_name, &local_id, &local_display_name).await?;
-    let initial_msg = perform_pairing(&mut transport, &peer, &local_name, &local_id, &local_display_name).await?;
+    let peer =
+        exchange_identity(&mut transport, &local_name, &local_id, &local_display_name).await?;
+    let initial_msg = perform_pairing(
+        &mut transport,
+        &peer,
+        &local_name,
+        &local_id,
+        &local_display_name,
+    )
+    .await?;
     register_peer_in_ipc_and_config(&ipc_state, addr, &peer);
 
     let _conn_guard = PeerConnectedGuard {
@@ -1198,12 +1216,8 @@ pub async fn connect_to(
         .await;
     let peer_files_enabled = Arc::new(AtomicBool::new(true));
 
-    let (mouse_paths, keyboard_paths) = setup_capture_devices(
-        mouse_path.as_ref(),
-        keyboard_path.as_ref(),
-        &mut sender,
-    )
-    .await?;
+    let (mouse_paths, keyboard_paths) =
+        setup_capture_devices(mouse_path.as_ref(), keyboard_path.as_ref(), &mut sender).await?;
     let (mut ev_rx, grab_mouse_tx, grab_keyboard_tx) =
         spawn_capture_workers(mouse_paths, keyboard_paths);
 

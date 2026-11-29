@@ -4,13 +4,27 @@ use serde::{Deserialize, Serialize};
 /// Transmitted between controller and controlled peer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InputEvent {
-    MouseMove { dx: i32, dy: i32 },
-    MouseButton { button: MouseButton, pressed: bool },
-    MouseScroll { dx: f32, dy: f32 },
-    Key { key: KeyCode, pressed: bool },
+    MouseMove {
+        dx: i32,
+        dy: i32,
+    },
+    MouseButton {
+        button: MouseButton,
+        pressed: bool,
+    },
+    MouseScroll {
+        dx: f32,
+        dy: f32,
+    },
+    Key {
+        key: KeyCode,
+        pressed: bool,
+    },
     /// Sent once on connection start — full snapshot of currently held keys.
     /// The controlled peer releases any keys not in this list.
-    KeySync { pressed_keys: Vec<KeyCode> },
+    KeySync {
+        pressed_keys: Vec<KeyCode>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
