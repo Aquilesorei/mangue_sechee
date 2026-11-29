@@ -100,15 +100,17 @@ fn register_peer_in_ipc_and_config(
         let mut s = ipc_state.lock().unwrap();
         s.connected_to.get_or_insert_with(|| addr.to_owned());
         s.last_error = None;
-        if let Some(p) = s.peers.iter_mut().find(|p| p.address == addr) {
+        if let Some(p) = s
+            .peers
+            .iter_mut()
+            .find(|p| p.address == addr || p.name == peer.id)
+        {
             p.connected = true;
             p.paired = true;
             if !manguesechee_core::names::is_raw_uuid(&peer.display_name) {
                 p.display_name = peer.display_name.clone();
             }
-            if !p.address.contains(':') {
-                p.address = addr.to_string();
-            }
+            p.address = addr.to_owned();
             p.position.clone()
         } else {
             let (pos, gx, gy) = manguesechee_core::config::load()
@@ -139,7 +141,17 @@ fn register_peer_in_ipc_and_config(
     };
 
     if let Ok(mut cfg) = manguesechee_core::config::load() {
-        if !cfg.peers.iter().any(|p| p.address.as_deref() == Some(addr)) {
+        if let Some(saved) = cfg.peers.iter_mut().find(|p| p.id == peer.id) {
+            if saved.address.as_deref() != Some(addr) {
+                saved.address = Some(addr.to_owned());
+                let _ = manguesechee_core::config::save(&cfg);
+            }
+        } else if !cfg.peers.iter().any(|p| {
+            p.address.as_deref().is_some_and(|saved| {
+                manguesechee_network::connection::normalize_address(saved)
+                    .is_ok_and(|saved| saved == addr)
+            })
+        }) {
             cfg.peers.push(
                 manguesechee_core::config::PeerConfig::new(
                     peer.id.clone(),

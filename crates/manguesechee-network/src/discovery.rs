@@ -6,10 +6,26 @@
 use anyhow::Context;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use tracing::{info, warn};
 
 const SERVICE_TYPE: &str = "_manguesechee._tcp.local.";
+
+fn preferred_address(addresses: impl IntoIterator<Item = IpAddr>, port: u16) -> Option<SocketAddr> {
+    if port == 0 {
+        return None;
+    }
+    addresses
+        .into_iter()
+        .filter(|ip| {
+            !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_multicast()
+                && !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
+        })
+        .min_by_key(|ip| (ip.is_ipv6(), *ip))
+        .map(|ip| SocketAddr::new(ip, port))
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPeer {
@@ -132,17 +148,18 @@ impl Discovery {
                             !d.trim().is_empty() && !manguesechee_core::names::is_raw_uuid(d)
                         })
                         .unwrap_or_else(|| manguesechee_core::names::name_from_id(&id));
-                    let port = info.get_port();
-
-                    for addr in info.get_addresses() {
-                        info!("mDNS: discovered peer '{display_name}' ({name}) at {addr}:{port}");
+                    // This mDNS version reports IPs without interface indexes.
+                    if let Some(addr) =
+                        preferred_address(info.get_addresses().iter().copied(), info.get_port())
+                    {
+                        info!("mDNS: discovered peer '{display_name}' ({name}) at {addr}");
                         peers.push(DiscoveredPeer {
                             name: info.get_hostname().trim_end_matches('.').to_string(),
                             display_name: display_name.clone(),
                             id: id.clone(),
-                            address: format!("{addr}:{port}"),
-                            port,
-                            ip: *addr,
+                            address: addr.to_string(),
+                            port: addr.port(),
+                            ip: addr.ip(),
                         });
                     }
                 }
@@ -163,5 +180,26 @@ impl Drop for Discovery {
         if let Err(e) = self.mdns.shutdown() {
             warn!("mDNS shutdown error: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_a_usable_address_instead_of_unscoped_ipv6() {
+        let local = "fe80::1".parse().unwrap();
+        let ipv4 = "192.168.1.20".parse().unwrap();
+        let ipv6 = "2001:db8::1".parse().unwrap();
+        assert_eq!(
+            preferred_address([local, "127.0.0.1".parse().unwrap(), ipv6, ipv4], 24800),
+            Some(SocketAddr::new(ipv4, 24800))
+        );
+        assert_eq!(
+            preferred_address([local, ipv6], 24800),
+            Some(SocketAddr::new(ipv6, 24800))
+        );
+        assert_eq!(preferred_address([local], 24800), None);
     }
 }

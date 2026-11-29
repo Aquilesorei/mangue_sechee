@@ -116,9 +116,11 @@ fn register_or_update_discovered_peer(
     if let Some(existing) = state
         .peers
         .iter_mut()
-        .find(|p| p.address == peer.address || p.name == peer.name)
+        .find(|p| p.address == peer.address || p.name == peer.name || p.name == peer.id)
     {
-        existing.address = peer.address.clone();
+        if !existing.connected {
+            existing.address = peer.address.clone();
+        }
         existing.name = peer.name.clone();
         if !manguesechee_core::names::is_raw_uuid(&peer.display_name) {
             existing.display_name = peer.display_name.clone();
