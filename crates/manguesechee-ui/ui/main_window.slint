@@ -323,6 +323,8 @@ export component MainWindow inherits Window {
     // 5. FLOATING SNACKBAR / TOAST NOTIFICATION
     // ═════════════════════════════════════════════════════════════════════════
     Snackbar {
+        // Position the overlay independently of the window's size constraints.
+        x: (parent.width - self.width) / 2;
         show: root.toast-visible;
         message: root.toast-text;
         is-error: root.toast-is-error;
