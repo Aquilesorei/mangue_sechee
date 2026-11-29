@@ -1,3 +1,4 @@
+#[cfg(not(test))]
 use arboard::Clipboard;
 use manguesechee_core::protocol::Message;
 use std::sync::Mutex;
@@ -5,6 +6,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
+#[cfg(not(test))]
 static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
 static LAST_SYNCED: Mutex<String> = Mutex::new(String::new());
 
@@ -116,6 +118,7 @@ pub fn ensure_display_env() {
 
 /// Read text from the local clipboard across all available backends (wl-paste, arboard, xclip, xsel).
 /// Prioritizes `text/uri-list` so file manager copies (COSMIC Files, Dolphin, Nautilus) are captured directly.
+#[cfg(not(test))]
 pub fn get_text() -> Option<String> {
     if std::env::var("WAYLAND_DISPLAY").is_err() || std::env::var("DISPLAY").is_err() {
         ensure_display_env();
@@ -248,6 +251,7 @@ pub fn get_text() -> Option<String> {
 }
 
 /// Write text into the local clipboard and keep it available for pasting across all applications.
+#[cfg(not(test))]
 pub fn set_text(text: &str) -> anyhow::Result<()> {
     ensure_display_env();
     mark_synced(text);
@@ -375,6 +379,21 @@ pub fn spawn_watcher(tx: mpsc::Sender<Message>) {
             std::thread::sleep(Duration::from_millis(350));
         }
     });
+}
+
+#[cfg(test)]
+static TEST_CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn set_text(text: &str) -> anyhow::Result<()> {
+    *TEST_CLIPBOARD.lock().unwrap() = Some(text.to_owned());
+    mark_synced(text);
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn get_text() -> Option<String> {
+    TEST_CLIPBOARD.lock().unwrap().clone()
 }
 
 #[cfg(test)]

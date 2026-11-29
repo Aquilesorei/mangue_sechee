@@ -174,7 +174,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_tls_handshake_and_exchange() -> anyhow::Result<()> {
-        let (certs, key) = load_or_generate_identity("test-node")?;
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let certs = vec![identity.cert.der().clone()];
+        let key = PrivateKeyDer::try_from(identity.key_pair.serialize_der()).unwrap();
         let server_config = create_server_config(certs, key)?;
         let client_config = create_client_config()?;
 
