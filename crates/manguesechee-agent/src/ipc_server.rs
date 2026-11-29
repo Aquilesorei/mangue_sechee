@@ -1,4 +1,3 @@
-
 use anyhow::Context;
 use manguesechee_core::ipc::{self, AgentEvent, GuiCommand, PeerInfo};
 use std::sync::{Arc, Mutex};
@@ -8,43 +7,43 @@ use tracing::{info, warn};
 
 #[derive(Debug, Clone)]
 pub struct AgentState {
-    pub local_name:            String,
-    pub local_display_name:    String,
-    pub connected_to:          Option<String>,
-    pub discovery:             bool,
+    pub local_name: String,
+    pub local_display_name: String,
+    pub connected_to: Option<String>,
+    pub discovery: bool,
     pub file_transfer_enabled: bool,
-    pub tls_enabled:           bool,
-    pub tls_active:            bool,
-    pub cursor_locked:         bool,
-    pub is_forwarding:         bool,
-    pub last_error:            Option<String>,
-    pub topology_configured:   bool,
-    pub disconnect_requested:  bool,
-    pub edge_delay_ms:         u32,
-    pub peers:                 Vec<PeerInfo>,
-    pub active_transfers:      Vec<manguesechee_core::ipc::FileTransferInfo>,
-    pub transfer_history:      Vec<manguesechee_core::ipc::TransferHistoryEntry>,
+    pub tls_enabled: bool,
+    pub tls_active: bool,
+    pub cursor_locked: bool,
+    pub is_forwarding: bool,
+    pub last_error: Option<String>,
+    pub topology_configured: bool,
+    pub disconnect_requested: bool,
+    pub edge_delay_ms: u32,
+    pub peers: Vec<PeerInfo>,
+    pub active_transfers: Vec<manguesechee_core::ipc::FileTransferInfo>,
+    pub transfer_history: Vec<manguesechee_core::ipc::TransferHistoryEntry>,
 }
 
 impl Default for AgentState {
     fn default() -> Self {
         Self {
-            local_name:            String::new(),
-            local_display_name:    String::new(),
-            connected_to:          None,
-            discovery:             true,
+            local_name: String::new(),
+            local_display_name: String::new(),
+            connected_to: None,
+            discovery: true,
             file_transfer_enabled: true,
-            tls_enabled:           false,
-            tls_active:            false,
-            cursor_locked:         false,
-            is_forwarding:         false,
-            last_error:            None,
-            topology_configured:   false,
-            disconnect_requested:  false,
-            edge_delay_ms:         0,
-            peers:                 Vec::new(),
-            active_transfers:      Vec::new(),
-            transfer_history:      Vec::new(),
+            tls_enabled: false,
+            tls_active: false,
+            cursor_locked: false,
+            is_forwarding: false,
+            last_error: None,
+            topology_configured: false,
+            disconnect_requested: false,
+            edge_delay_ms: 0,
+            peers: Vec::new(),
+            active_transfers: Vec::new(),
+            transfer_history: Vec::new(),
         }
     }
 }
@@ -55,7 +54,9 @@ pub struct PidGuard;
 impl PidGuard {
     pub fn write() -> anyhow::Result<Self> {
         let path = ipc::pid_file();
-        if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
         std::fs::write(&path, std::process::id().to_string())
             .with_context(|| format!("write PID to {}", path.display()))?;
         Ok(Self)
@@ -69,12 +70,14 @@ impl Drop for PidGuard {
 }
 
 pub async fn run(
-    state:        SharedState,
-    connect_tx:   tokio::sync::mpsc::UnboundedSender<String>,
+    state: SharedState,
+    connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> anyhow::Result<()> {
     let path = ipc::socket_path();
-    if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)
         .with_context(|| format!("bind Unix socket {}", path.display()))?;
@@ -93,9 +96,9 @@ pub async fn run(
 }
 
 async fn handle_client(
-    stream:       tokio::net::UnixStream,
-    state:        SharedState,
-    connect_tx:   tokio::sync::mpsc::UnboundedSender<String>,
+    stream: tokio::net::UnixStream,
+    state: SharedState,
+    connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> anyhow::Result<()> {
     let (reader, mut writer) = stream.into_split();
@@ -103,7 +106,9 @@ async fn handle_client(
     while let Some(line) = lines.next_line().await? {
         let event = match serde_json::from_str::<GuiCommand>(&line) {
             Ok(cmd) => handle_command(cmd, &state, &connect_tx, &broadcast_tx),
-            Err(e)  => AgentEvent::Error { message: e.to_string() },
+            Err(e) => AgentEvent::Error {
+                message: e.to_string(),
+            },
         };
         let mut resp = serde_json::to_string(&event)?;
         resp.push('\n');
@@ -113,29 +118,29 @@ async fn handle_client(
 }
 
 fn handle_command(
-    cmd:          GuiCommand,
-    state:        &SharedState,
-    connect_tx:   &tokio::sync::mpsc::UnboundedSender<String>,
+    cmd: GuiCommand,
+    state: &SharedState,
+    connect_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     broadcast_tx: &tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> AgentEvent {
     match cmd {
         GuiCommand::GetStatus => {
             let s = state.lock().unwrap();
             AgentEvent::Status {
-                local_name:            s.local_name.clone(),
-                local_display_name:    s.local_display_name.clone(),
-                connected_to:          s.connected_to.clone(),
-                discovery:             s.discovery,
+                local_name: s.local_name.clone(),
+                local_display_name: s.local_display_name.clone(),
+                connected_to: s.connected_to.clone(),
+                discovery: s.discovery,
                 file_transfer_enabled: s.file_transfer_enabled,
-                tls_enabled:           s.tls_enabled,
-                tls_active:            s.tls_active,
-                cursor_locked:         s.cursor_locked,
-                edge_delay_ms:         s.edge_delay_ms,
-                last_error:            s.last_error.clone(),
-                topology_configured:   s.topology_configured,
-                peers:                 s.peers.clone(),
-                active_transfers:      s.active_transfers.clone(),
-                transfer_history:      s.transfer_history.clone(),
+                tls_enabled: s.tls_enabled,
+                tls_active: s.tls_active,
+                cursor_locked: s.cursor_locked,
+                edge_delay_ms: s.edge_delay_ms,
+                last_error: s.last_error.clone(),
+                topology_configured: s.topology_configured,
+                peers: s.peers.clone(),
+                active_transfers: s.active_transfers.clone(),
+                transfer_history: s.transfer_history.clone(),
             }
         }
         GuiCommand::Connect { address } => {
@@ -167,7 +172,8 @@ fn handle_command(
                 cfg.clipboard.files_enabled = enabled;
                 let _ = manguesechee_core::config::save(&cfg);
             }
-            let _ = broadcast_tx.send(manguesechee_core::protocol::Message::FileTransferStatus { enabled });
+            let _ = broadcast_tx
+                .send(manguesechee_core::protocol::Message::FileTransferStatus { enabled });
             AgentEvent::Ok
         }
         GuiCommand::SetTls { enabled } => {
@@ -269,15 +275,29 @@ fn handle_command(
             }
             if let Ok(mut cfg) = manguesechee_core::config::load() {
                 // If there are real peer entries with addresses, prune phantom peers without address
-                if cfg.peers.len() > 1 && cfg.peers.iter().any(|p| p.address.as_ref().map(|a| !a.trim().is_empty()).unwrap_or(false)) {
-                    cfg.peers.retain(|p| p.address.as_ref().map(|a| !a.trim().is_empty()).unwrap_or(false));
+                if cfg.peers.len() > 1
+                    && cfg.peers.iter().any(|p| {
+                        p.address
+                            .as_ref()
+                            .map(|a| !a.trim().is_empty())
+                            .unwrap_or(false)
+                    })
+                {
+                    cfg.peers.retain(|p| {
+                        p.address
+                            .as_ref()
+                            .map(|a| !a.trim().is_empty())
+                            .unwrap_or(false)
+                    });
                 }
                 let single_peer = cfg.peers.len() == 1;
                 for p in &mut cfg.peers {
                     if address.is_empty()
                         || single_peer
                         || p.address.as_deref().unwrap_or("") == address
-                        || p.address.as_deref().is_some_and(|a| !a.is_empty() && address.contains(a))
+                        || p.address
+                            .as_deref()
+                            .is_some_and(|a| !a.is_empty() && address.contains(a))
                         || p.address.as_deref().unwrap_or("").contains(&address)
                     {
                         p.position = pos_clean.clone();
@@ -287,10 +307,16 @@ fn handle_command(
                 }
                 let _ = manguesechee_core::config::save(&cfg);
             }
-            let _ = broadcast_tx.send(manguesechee_core::protocol::Message::TopologySync { position: pos_clean });
+            let _ = broadcast_tx.send(manguesechee_core::protocol::Message::TopologySync {
+                position: pos_clean,
+            });
             AgentEvent::Ok
         }
-        GuiCommand::SyncTopologyGrid { address, grid_x, grid_y } => {
+        GuiCommand::SyncTopologyGrid {
+            address,
+            grid_x,
+            grid_y,
+        } => {
             info!("IPC: sync topology grid for {address}: ({grid_x}, {grid_y})");
             let pos_str = match (grid_x, grid_y) {
                 (-1, 0) => "left".to_string(),
@@ -325,7 +351,9 @@ fn handle_command(
                     if address.is_empty()
                         || single_peer
                         || p.address.as_deref().unwrap_or("") == address
-                        || p.address.as_deref().is_some_and(|a| !a.is_empty() && address.contains(a))
+                        || p.address
+                            .as_deref()
+                            .is_some_and(|a| !a.is_empty() && address.contains(a))
                         || p.address.as_deref().unwrap_or("").contains(&address)
                     {
                         p.position = pos_str.clone();
@@ -335,7 +363,8 @@ fn handle_command(
                 }
                 let _ = manguesechee_core::config::save(&cfg);
             }
-            let _ = broadcast_tx.send(manguesechee_core::protocol::Message::TopologySync { position: pos_str });
+            let _ = broadcast_tx
+                .send(manguesechee_core::protocol::Message::TopologySync { position: pos_str });
             AgentEvent::Ok
         }
         GuiCommand::SetDisplayName { display_name } => {
@@ -355,20 +384,30 @@ fn handle_command(
             });
             AgentEvent::Ok
         }
-        GuiCommand::SetPeerDisplayName { address, display_name } => {
+        GuiCommand::SetPeerDisplayName {
+            address,
+            display_name,
+        } => {
             let clean = display_name.trim().to_string();
             info!("IPC: update peer display name for {address} to '{clean}'");
             {
                 let mut s = state.lock().unwrap();
                 for p in &mut s.peers {
-                    if p.address == address || address.contains(&p.address) || p.address.contains(&address) {
+                    if p.address == address
+                        || address.contains(&p.address)
+                        || p.address.contains(&address)
+                    {
                         p.display_name = clean.clone();
                     }
                 }
             }
             if let Ok(mut cfg) = manguesechee_core::config::load() {
                 for p in &mut cfg.peers {
-                    if p.address.as_deref().map(|a| a == address || address.contains(a) || a.contains(&address)).unwrap_or(false) {
+                    if p.address
+                        .as_deref()
+                        .map(|a| a == address || address.contains(a) || a.contains(&address))
+                        .unwrap_or(false)
+                    {
                         p.display_name = Some(clean.clone());
                     }
                 }

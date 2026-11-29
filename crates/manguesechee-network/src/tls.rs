@@ -4,8 +4,8 @@
 //! and server/client TLS configuration using rustls and ring.
 
 use anyhow::Context;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,16 +43,21 @@ pub fn key_path() -> PathBuf {
 }
 
 /// Load existing TLS certificate and private key, or generate a fresh self-signed pair.
-pub fn load_or_generate_identity(local_name: &str) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+pub fn load_or_generate_identity(
+    local_name: &str,
+) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     init_crypto();
     let c_path = cert_path();
     let k_path = key_path();
 
     if c_path.exists() && k_path.exists() {
-        let cert_bytes = std::fs::read(&c_path).with_context(|| format!("read {}", c_path.display()))?;
-        let key_bytes = std::fs::read(&k_path).with_context(|| format!("read {}", k_path.display()))?;
+        let cert_bytes =
+            std::fs::read(&c_path).with_context(|| format!("read {}", c_path.display()))?;
+        let key_bytes =
+            std::fs::read(&k_path).with_context(|| format!("read {}", k_path.display()))?;
         let cert_der = CertificateDer::from(cert_bytes);
-        let key_der = PrivateKeyDer::try_from(key_bytes).map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
+        let key_der = PrivateKeyDer::try_from(key_bytes)
+            .map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
         return Ok((vec![cert_der], key_der));
     }
 
@@ -63,8 +68,7 @@ pub fn load_or_generate_identity(local_name: &str) -> anyhow::Result<(Vec<Certif
         "manguesechee.local".to_string(),
         local_name.to_string(),
     ];
-    let cert = rcgen::generate_simple_self_signed(sans)
-        .context("generate self-signed cert")?;
+    let cert = rcgen::generate_simple_self_signed(sans).context("generate self-signed cert")?;
 
     let cert_der_vec = cert.cert.der().to_vec();
     let key_der_vec = cert.key_pair.serialize_der();
@@ -72,19 +76,24 @@ pub fn load_or_generate_identity(local_name: &str) -> anyhow::Result<(Vec<Certif
     if let Some(parent) = c_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(&c_path, &cert_der_vec).with_context(|| format!("write {}", c_path.display()))?;
+    std::fs::write(&c_path, &cert_der_vec)
+        .with_context(|| format!("write {}", c_path.display()))?;
     std::fs::write(&k_path, &key_der_vec).with_context(|| format!("write {}", k_path.display()))?;
 
     let fingerprint = cert_fingerprint(&cert_der_vec);
     info!("new TLS certificate created: fingerprint = {fingerprint}");
 
     let cert_der = CertificateDer::from(cert_der_vec);
-    let key_der = PrivateKeyDer::try_from(key_der_vec).map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
+    let key_der = PrivateKeyDer::try_from(key_der_vec)
+        .map_err(|e| anyhow::anyhow!("invalid private key: {e:?}"))?;
     Ok((vec![cert_der], key_der))
 }
 
 /// Build rustls server configuration for incoming connections.
-pub fn create_server_config(cert_chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+pub fn create_server_config(
+    cert_chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> anyhow::Result<Arc<rustls::ServerConfig>> {
     init_crypto();
     let server_config = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -165,7 +174,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_tls_handshake_and_exchange() -> anyhow::Result<()> {
-        let (certs, key) = load_or_generate_identity("test-node")?;
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let certs = vec![identity.cert.der().clone()];
+        let key = PrivateKeyDer::try_from(identity.key_pair.serialize_der()).unwrap();
         let server_config = create_server_config(certs, key)?;
         let client_config = create_client_config()?;
 
@@ -175,7 +186,10 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut transport = TcpTransport::new(tcp);
-            transport.upgrade_to_tls_server(server_config).await.unwrap();
+            transport
+                .upgrade_to_tls_server(server_config)
+                .await
+                .unwrap();
             let msg = transport.receive().await.unwrap();
             assert!(matches!(msg, Message::Ping));
             transport.send(&Message::Pong).await.unwrap();
@@ -183,7 +197,9 @@ mod tests {
 
         let client_tcp = TcpStream::connect(addr).await?;
         let mut client_transport = TcpTransport::new(client_tcp);
-        client_transport.upgrade_to_tls_client(client_config, "localhost").await?;
+        client_transport
+            .upgrade_to_tls_client(client_config, "localhost")
+            .await?;
         assert!(client_transport.is_tls());
 
         client_transport.send(&Message::Ping).await?;

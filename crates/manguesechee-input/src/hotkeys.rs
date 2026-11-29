@@ -20,11 +20,11 @@ pub enum HotkeyAction {
 /// Parsed keyboard shortcut combination (modifiers + trigger key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyCombo {
-    pub ctrl:  bool,
-    pub alt:   bool,
+    pub ctrl: bool,
+    pub alt: bool,
     pub shift: bool,
-    pub meta:  bool,
-    pub key:   KeyCode,
+    pub meta: bool,
+    pub key: KeyCode,
 }
 
 impl HotkeyCombo {
@@ -60,7 +60,13 @@ impl HotkeyCombo {
             }
         }
 
-        trigger_key.map(|key| Self { ctrl, alt, shift, meta, key })
+        trigger_key.map(|key| Self {
+            ctrl,
+            alt,
+            shift,
+            meta,
+            key,
+        })
     }
 
     /// Check if this combination matches the given key event and active modifiers.
@@ -76,37 +82,37 @@ impl HotkeyCombo {
 /// Real-time hotkey matcher tracking modifier states and firing actions.
 #[derive(Debug, Clone)]
 pub struct HotkeyMatcher {
-    pub enabled:          bool,
-    pub toggle_lock:      Option<HotkeyCombo>,
-    pub switch_screen:    Option<HotkeyCombo>,
+    pub enabled: bool,
+    pub toggle_lock: Option<HotkeyCombo>,
+    pub switch_screen: Option<HotkeyCombo>,
     pub emergency_escape: Option<HotkeyCombo>,
 
-    lctrl:  bool,
-    rctrl:  bool,
-    lalt:   bool,
-    ralt:   bool,
+    lctrl: bool,
+    rctrl: bool,
+    lalt: bool,
+    ralt: bool,
     lshift: bool,
     rshift: bool,
-    lmeta:  bool,
-    rmeta:  bool,
+    lmeta: bool,
+    rmeta: bool,
 }
 
 impl HotkeyMatcher {
     /// Create a matcher configured with user settings.
     pub fn from_config(config: &HotkeyConfig) -> Self {
         Self {
-            enabled:          config.enabled,
-            toggle_lock:      HotkeyCombo::parse(&config.toggle_cursor_lock),
-            switch_screen:    HotkeyCombo::parse(&config.switch_screen),
+            enabled: config.enabled,
+            toggle_lock: HotkeyCombo::parse(&config.toggle_cursor_lock),
+            switch_screen: HotkeyCombo::parse(&config.switch_screen),
             emergency_escape: HotkeyCombo::parse(&config.emergency_escape),
-            lctrl:  false,
-            rctrl:  false,
-            lalt:   false,
-            ralt:   false,
+            lctrl: false,
+            rctrl: false,
+            lalt: false,
+            ralt: false,
             lshift: false,
             rshift: false,
-            lmeta:  false,
-            rmeta:  false,
+            lmeta: false,
+            rmeta: false,
         }
     }
 
@@ -136,14 +142,14 @@ impl HotkeyMatcher {
     pub fn process_key(&mut self, key: KeyCode, pressed: bool) -> Option<HotkeyAction> {
         // 1. Maintain modifier states
         match key {
-            KeyCode::KEY_LEFTCTRL   => self.lctrl = pressed,
-            KeyCode::KEY_RIGHTCTRL  => self.rctrl = pressed,
-            KeyCode::KEY_LEFTALT    => self.lalt = pressed,
-            KeyCode::KEY_RIGHTALT   => self.ralt = pressed,
-            KeyCode::KEY_LEFTSHIFT  => self.lshift = pressed,
+            KeyCode::KEY_LEFTCTRL => self.lctrl = pressed,
+            KeyCode::KEY_RIGHTCTRL => self.rctrl = pressed,
+            KeyCode::KEY_LEFTALT => self.lalt = pressed,
+            KeyCode::KEY_RIGHTALT => self.ralt = pressed,
+            KeyCode::KEY_LEFTSHIFT => self.lshift = pressed,
             KeyCode::KEY_RIGHTSHIFT => self.rshift = pressed,
-            KeyCode::KEY_LEFTMETA   => self.lmeta = pressed,
-            KeyCode::KEY_RIGHTMETA  => self.rmeta = pressed,
+            KeyCode::KEY_LEFTMETA => self.lmeta = pressed,
+            KeyCode::KEY_RIGHTMETA => self.rmeta = pressed,
             _ => {}
         }
 
@@ -176,9 +182,9 @@ impl HotkeyMatcher {
         // 3. Directional spatial grid navigation: Ctrl + Alt + Arrow keys
         if ctrl && alt {
             match key {
-                KeyCode::KEY_UP    => return Some(HotkeyAction::DirectionalJump(Edge::Top)),
-                KeyCode::KEY_DOWN  => return Some(HotkeyAction::DirectionalJump(Edge::Bottom)),
-                KeyCode::KEY_LEFT  => return Some(HotkeyAction::DirectionalJump(Edge::Left)),
+                KeyCode::KEY_UP => return Some(HotkeyAction::DirectionalJump(Edge::Top)),
+                KeyCode::KEY_DOWN => return Some(HotkeyAction::DirectionalJump(Edge::Bottom)),
+                KeyCode::KEY_LEFT => return Some(HotkeyAction::DirectionalJump(Edge::Left)),
                 KeyCode::KEY_RIGHT => return Some(HotkeyAction::DirectionalJump(Edge::Right)),
                 _ => {}
             }
@@ -243,10 +249,10 @@ mod tests {
     #[test]
     fn test_hotkey_matcher_triggers() {
         let cfg = HotkeyConfig {
-            enabled:            true,
+            enabled: true,
             toggle_cursor_lock: "ScrollLock".into(),
-            switch_screen:      "Ctrl+Alt+Tab".into(),
-            emergency_escape:   "Ctrl+Alt+Escape".into(),
+            switch_screen: "Ctrl+Alt+Tab".into(),
+            emergency_escape: "Ctrl+Alt+Escape".into(),
         };
 
         let mut matcher = HotkeyMatcher::from_config(&cfg);

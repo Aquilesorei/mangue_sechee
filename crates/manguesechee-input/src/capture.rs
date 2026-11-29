@@ -10,33 +10,32 @@ use manguesechee_core::events::{InputEvent, KeyCode, MouseButton};
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-
 pub struct MouseCapture {
-    stream:               evdev::EventStream,
-    pending_dx:           i32,
-    pending_dy:           i32,
-    pending_scroll_x:     f32,
-    pending_scroll_y:     f32,
-    is_grabbed:           bool,
+    stream: evdev::EventStream,
+    pending_dx: i32,
+    pending_dy: i32,
+    pending_scroll_x: f32,
+    pending_scroll_y: f32,
+    is_grabbed: bool,
 
     // Touchpad (pavé tactile) tracking state
-    is_touchpad:          bool,
-    slots:                [Option<i32>; 16],
-    active_slot:          usize,
-    btn_touch:            bool,
-    touch_active:         bool,
-    finger_count:         u8,
-    cur_x:                Option<i32>,
-    cur_y:                Option<i32>,
-    last_x:               Option<i32>,
-    last_y:               Option<i32>,
+    is_touchpad: bool,
+    slots: [Option<i32>; 16],
+    active_slot: usize,
+    btn_touch: bool,
+    touch_active: bool,
+    finger_count: u8,
+    cur_x: Option<i32>,
+    cur_y: Option<i32>,
+    last_x: Option<i32>,
+    last_y: Option<i32>,
 }
 
 impl MouseCapture {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         info!("opening pointer/touchpad device: {}", path.display());
-        let device = evdev::Device::open(path)
-            .with_context(|| format!("open {}", path.display()))?;
+        let device =
+            evdev::Device::open(path).with_context(|| format!("open {}", path.display()))?;
         info!("  → {}", device.name().unwrap_or("<unknown>"));
         let is_touchpad = is_touchpad_device(&device);
         let stream = device.into_event_stream()?;
@@ -173,7 +172,10 @@ impl MouseCapture {
                                         // Raw touchpad units are ~12 counts/mm (~300 DPI) vs mouse (1200-1600 DPI).
                                         // Scale by 2.0x for smooth, predictable edge crossings.
                                         let (scaled_dx, scaled_dy) = if self.is_touchpad {
-                                            ((dx as f32 * 2.0).round() as i32, (dy as f32 * 2.0).round() as i32)
+                                            (
+                                                (dx as f32 * 2.0).round() as i32,
+                                                (dy as f32 * 2.0).round() as i32,
+                                            )
                                         } else {
                                             (dx, dy)
                                         };
@@ -217,10 +219,24 @@ impl MouseCapture {
                 }
 
                 InputEventKind::RelAxis(axis) => match axis {
-                    RelativeAxisType::REL_X      => { self.pending_dx += ev.value(); }
-                    RelativeAxisType::REL_Y      => { self.pending_dy += ev.value(); }
-                    RelativeAxisType::REL_WHEEL  => { return Ok(InputEvent::MouseScroll { dx: 0.0, dy: ev.value() as f32 }); }
-                    RelativeAxisType::REL_HWHEEL => { return Ok(InputEvent::MouseScroll { dx: ev.value() as f32, dy: 0.0 }); }
+                    RelativeAxisType::REL_X => {
+                        self.pending_dx += ev.value();
+                    }
+                    RelativeAxisType::REL_Y => {
+                        self.pending_dy += ev.value();
+                    }
+                    RelativeAxisType::REL_WHEEL => {
+                        return Ok(InputEvent::MouseScroll {
+                            dx: 0.0,
+                            dy: ev.value() as f32,
+                        });
+                    }
+                    RelativeAxisType::REL_HWHEEL => {
+                        return Ok(InputEvent::MouseScroll {
+                            dx: ev.value() as f32,
+                            dy: 0.0,
+                        });
+                    }
                     _ => {}
                 },
 
@@ -272,104 +288,114 @@ impl MouseCapture {
                     _ => {}
                 },
 
-                InputEventKind::Key(key) => {
-                    match key {
-                        Key::BTN_TOUCH => {
-                            self.btn_touch = ev.value() != 0;
-                            let any_slot = self.slots.iter().any(|s| s.is_some());
-                            self.touch_active = any_slot || self.btn_touch;
-                            if !self.touch_active {
-                                self.cur_x = None;
-                                self.cur_y = None;
-                                self.last_x = None;
-                                self.last_y = None;
-                                self.finger_count = 0;
-                            }
+                InputEventKind::Key(key) => match key {
+                    Key::BTN_TOUCH => {
+                        self.btn_touch = ev.value() != 0;
+                        let any_slot = self.slots.iter().any(|s| s.is_some());
+                        self.touch_active = any_slot || self.btn_touch;
+                        if !self.touch_active {
+                            self.cur_x = None;
+                            self.cur_y = None;
+                            self.last_x = None;
+                            self.last_y = None;
+                            self.finger_count = 0;
                         }
-                        Key::BTN_TOOL_FINGER => {
-                            let new_count = if ev.value() != 0 {
-                                1
-                            } else if self.finger_count == 1 {
-                                0
-                            } else {
-                                self.finger_count
-                            };
-                            if new_count != self.finger_count {
-                                self.finger_count = new_count;
-                                self.last_x = None;
-                                self.last_y = None;
-                            }
-                        }
-                        Key::BTN_TOOL_DOUBLETAP => {
-                            let new_count = if ev.value() != 0 {
-                                2
-                            } else if self.finger_count == 2 {
-                                1
-                            } else {
-                                self.finger_count
-                            };
-                            if new_count != self.finger_count {
-                                self.finger_count = new_count;
-                                self.last_x = None;
-                                self.last_y = None;
-                            }
-                        }
-                        Key::BTN_TOOL_TRIPLETAP => {
-                            let new_count = if ev.value() != 0 {
-                                3
-                            } else if self.finger_count == 3 {
-                                2
-                            } else {
-                                self.finger_count
-                            };
-                            if new_count != self.finger_count {
-                                self.finger_count = new_count;
-                                self.last_x = None;
-                                self.last_y = None;
-                            }
-                        }
-                        Key::BTN_TOOL_QUADTAP => {
-                            let new_count = if ev.value() != 0 {
-                                4
-                            } else if self.finger_count == 4 {
-                                3
-                            } else {
-                                self.finger_count
-                            };
-                            if new_count != self.finger_count {
-                                self.finger_count = new_count;
-                                self.last_x = None;
-                                self.last_y = None;
-                            }
-                        }
-                        Key::BTN_LEFT => {
-                            let pressed = ev.value() != 0;
-                            let button = if self.finger_count == 2 {
-                                MouseButton::Right
-                            } else {
-                                MouseButton::Left
-                            };
-                            return Ok(InputEvent::MouseButton { button, pressed });
-                        }
-                        Key::BTN_RIGHT => {
-                            let pressed = ev.value() != 0;
-                            return Ok(InputEvent::MouseButton { button: MouseButton::Right, pressed });
-                        }
-                        Key::BTN_MIDDLE => {
-                            let pressed = ev.value() != 0;
-                            return Ok(InputEvent::MouseButton { button: MouseButton::Middle, pressed });
-                        }
-                        Key::BTN_SIDE => {
-                            let pressed = ev.value() != 0;
-                            return Ok(InputEvent::MouseButton { button: MouseButton::Other(4), pressed });
-                        }
-                        Key::BTN_EXTRA => {
-                            let pressed = ev.value() != 0;
-                            return Ok(InputEvent::MouseButton { button: MouseButton::Other(5), pressed });
-                        }
-                        _ => {}
                     }
-                }
+                    Key::BTN_TOOL_FINGER => {
+                        let new_count = if ev.value() != 0 {
+                            1
+                        } else if self.finger_count == 1 {
+                            0
+                        } else {
+                            self.finger_count
+                        };
+                        if new_count != self.finger_count {
+                            self.finger_count = new_count;
+                            self.last_x = None;
+                            self.last_y = None;
+                        }
+                    }
+                    Key::BTN_TOOL_DOUBLETAP => {
+                        let new_count = if ev.value() != 0 {
+                            2
+                        } else if self.finger_count == 2 {
+                            1
+                        } else {
+                            self.finger_count
+                        };
+                        if new_count != self.finger_count {
+                            self.finger_count = new_count;
+                            self.last_x = None;
+                            self.last_y = None;
+                        }
+                    }
+                    Key::BTN_TOOL_TRIPLETAP => {
+                        let new_count = if ev.value() != 0 {
+                            3
+                        } else if self.finger_count == 3 {
+                            2
+                        } else {
+                            self.finger_count
+                        };
+                        if new_count != self.finger_count {
+                            self.finger_count = new_count;
+                            self.last_x = None;
+                            self.last_y = None;
+                        }
+                    }
+                    Key::BTN_TOOL_QUADTAP => {
+                        let new_count = if ev.value() != 0 {
+                            4
+                        } else if self.finger_count == 4 {
+                            3
+                        } else {
+                            self.finger_count
+                        };
+                        if new_count != self.finger_count {
+                            self.finger_count = new_count;
+                            self.last_x = None;
+                            self.last_y = None;
+                        }
+                    }
+                    Key::BTN_LEFT => {
+                        let pressed = ev.value() != 0;
+                        let button = if self.finger_count == 2 {
+                            MouseButton::Right
+                        } else {
+                            MouseButton::Left
+                        };
+                        return Ok(InputEvent::MouseButton { button, pressed });
+                    }
+                    Key::BTN_RIGHT => {
+                        let pressed = ev.value() != 0;
+                        return Ok(InputEvent::MouseButton {
+                            button: MouseButton::Right,
+                            pressed,
+                        });
+                    }
+                    Key::BTN_MIDDLE => {
+                        let pressed = ev.value() != 0;
+                        return Ok(InputEvent::MouseButton {
+                            button: MouseButton::Middle,
+                            pressed,
+                        });
+                    }
+                    Key::BTN_SIDE => {
+                        let pressed = ev.value() != 0;
+                        return Ok(InputEvent::MouseButton {
+                            button: MouseButton::Other(4),
+                            pressed,
+                        });
+                    }
+                    Key::BTN_EXTRA => {
+                        let pressed = ev.value() != 0;
+                        return Ok(InputEvent::MouseButton {
+                            button: MouseButton::Other(5),
+                            pressed,
+                        });
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -382,20 +408,22 @@ impl Drop for MouseCapture {
     }
 }
 
-
 pub struct KeyboardCapture {
-    stream:     evdev::EventStream,
+    stream: evdev::EventStream,
     is_grabbed: bool,
 }
 
 impl KeyboardCapture {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         info!("opening keyboard: {}", path.display());
-        let device = evdev::Device::open(path)
-            .with_context(|| format!("open {}", path.display()))?;
+        let device =
+            evdev::Device::open(path).with_context(|| format!("open {}", path.display()))?;
         info!("  → {}", device.name().unwrap_or("<unknown>"));
         let stream = device.into_event_stream()?;
-        Ok(Self { stream, is_grabbed: false })
+        Ok(Self {
+            stream,
+            is_grabbed: false,
+        })
     }
 
     pub fn grab(&mut self) -> anyhow::Result<()> {
@@ -432,10 +460,22 @@ impl KeyboardCapture {
         loop {
             let ev = self.stream.next_event().await?;
             if let InputEventKind::Key(key) = ev.kind() {
-                if is_mouse_button(key) { continue; }
+                if is_mouse_button(key) {
+                    continue;
+                }
                 match ev.value() {
-                    0 => return Ok(InputEvent::Key { key: KeyCode(key.code()), pressed: false }),
-                    1 => return Ok(InputEvent::Key { key: KeyCode(key.code()), pressed: true }),
+                    0 => {
+                        return Ok(InputEvent::Key {
+                            key: KeyCode(key.code()),
+                            pressed: false,
+                        })
+                    }
+                    1 => {
+                        return Ok(InputEvent::Key {
+                            key: KeyCode(key.code()),
+                            pressed: true,
+                        })
+                    }
                     _ => continue,
                 }
             }
@@ -452,7 +492,6 @@ impl Drop for KeyboardCapture {
 fn is_mouse_button(key: Key) -> bool {
     (0x110..=0x11f).contains(&key.code())
 }
-
 
 fn is_ignored_device(name: &str) -> bool {
     let lower = name.to_lowercase();
@@ -478,13 +517,19 @@ pub fn is_touchpad_device(device: &evdev::Device) -> bool {
     let lower = name.to_lowercase();
     let has_abs = device
         .supported_absolute_axes()
-        .map(|a| a.contains(AbsoluteAxisType::ABS_X) || a.contains(AbsoluteAxisType::ABS_MT_POSITION_X))
+        .map(|a| {
+            a.contains(AbsoluteAxisType::ABS_X) || a.contains(AbsoluteAxisType::ABS_MT_POSITION_X)
+        })
         .unwrap_or(false);
     let has_touch_keys = device
         .supported_keys()
         .map(|k| k.contains(Key::BTN_TOOL_FINGER) || k.contains(Key::BTN_TOUCH))
         .unwrap_or(false);
-    has_abs && has_touch_keys && (lower.contains("touchpad") || lower.contains("trackpad") || lower.contains("glidepoint"))
+    has_abs
+        && has_touch_keys
+        && (lower.contains("touchpad")
+            || lower.contains("trackpad")
+            || lower.contains("glidepoint"))
 }
 
 fn sorted_event_entries() -> anyhow::Result<Vec<std::fs::DirEntry>> {
@@ -531,7 +576,8 @@ fn is_mouse_or_touchpad(device: &evdev::Device) -> bool {
         .supported_absolute_axes()
         .map(|a| {
             (a.contains(AbsoluteAxisType::ABS_X) && a.contains(AbsoluteAxisType::ABS_Y))
-                || (a.contains(AbsoluteAxisType::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisType::ABS_MT_POSITION_Y))
+                || (a.contains(AbsoluteAxisType::ABS_MT_POSITION_X)
+                    && a.contains(AbsoluteAxisType::ABS_MT_POSITION_Y))
         })
         .unwrap_or(false);
 
@@ -549,7 +595,8 @@ fn is_mouse_or_touchpad(device: &evdev::Device) -> bool {
     let is_pointer = props.contains(PropType::POINTER)
         || props.contains(PropType::BUTTONPAD)
         || props.contains(PropType::SEMI_MT);
-    let name_indicates_touchpad = lower.contains("touchpad") || lower.contains("trackpad") || lower.contains("glidepoint");
+    let name_indicates_touchpad =
+        lower.contains("touchpad") || lower.contains("trackpad") || lower.contains("glidepoint");
 
     if has_abs && has_touch_keys && !is_direct && (is_pointer || name_indicates_touchpad) {
         return true;
@@ -576,12 +623,21 @@ pub fn find_all_mice() -> Vec<PathBuf> {
 
     // Deduplicate companion devices: if we have a dedicated Touchpad node (e.g. "SYNA... Touchpad"),
     // discard the legacy/dummy companion Mouse node ("SYNA... Mouse").
-    let has_touchpad = discovered.iter().any(|(_, name)| name.to_lowercase().contains("touchpad"));
+    let has_touchpad = discovered
+        .iter()
+        .any(|(_, name)| name.to_lowercase().contains("touchpad"));
     let mut mice = Vec::new();
     for (path, name) in discovered {
         let lower = name.to_lowercase();
-        if has_touchpad && !lower.contains("touchpad") && (lower.contains("syna") || lower.contains("alps")) {
-            info!("skipping duplicate companion pointer: {} ({})", path.display(), name);
+        if has_touchpad
+            && !lower.contains("touchpad")
+            && (lower.contains("syna") || lower.contains("alps"))
+        {
+            info!(
+                "skipping duplicate companion pointer: {} ({})",
+                path.display(),
+                name
+            );
             continue;
         }
         info!("found pointer/touchpad: {} ({})", path.display(), name);
@@ -606,9 +662,7 @@ pub fn find_all_keyboards() -> Vec<PathBuf> {
             let has_alpha = device
                 .supported_keys()
                 .map(|k| {
-                    k.contains(Key::KEY_A)
-                        && k.contains(Key::KEY_Z)
-                        && k.contains(Key::KEY_ENTER)
+                    k.contains(Key::KEY_A) && k.contains(Key::KEY_Z) && k.contains(Key::KEY_ENTER)
                 })
                 .unwrap_or(false);
 
@@ -622,9 +676,15 @@ pub fn find_all_keyboards() -> Vec<PathBuf> {
 }
 
 pub fn find_mouse() -> anyhow::Result<PathBuf> {
-    find_all_mice().into_iter().next().context("no mouse found in /dev/input")
+    find_all_mice()
+        .into_iter()
+        .next()
+        .context("no mouse found in /dev/input")
 }
 
 pub fn find_keyboard() -> anyhow::Result<PathBuf> {
-    find_all_keyboards().into_iter().next().context("no keyboard found in /dev/input")
+    find_all_keyboards()
+        .into_iter()
+        .next()
+        .context("no keyboard found in /dev/input")
 }

@@ -3,8 +3,8 @@
 
 use anyhow::Context;
 use evdev::{
-    uinput::VirtualDeviceBuilder, AttributeSet, EventType,
-    InputEvent as EvdevEvent, Key, RelativeAxisType,
+    uinput::VirtualDeviceBuilder, AttributeSet, EventType, InputEvent as EvdevEvent, Key,
+    RelativeAxisType,
 };
 use manguesechee_core::events::{InputEvent, MouseButton};
 
@@ -16,23 +16,31 @@ fn syn() -> EvdevEvent {
 
 use std::collections::HashSet;
 
-
 pub struct MouseInjector {
-    device:       evdev::uinput::VirtualDevice,
+    device: evdev::uinput::VirtualDevice,
     held_buttons: HashSet<u16>,
 }
 
 impl MouseInjector {
     pub fn new() -> anyhow::Result<Self> {
         let mut keys: AttributeSet<Key> = AttributeSet::new();
-        for k in [Key::BTN_LEFT, Key::BTN_RIGHT, Key::BTN_MIDDLE,
-                  Key::BTN_SIDE, Key::BTN_EXTRA] {
+        for k in [
+            Key::BTN_LEFT,
+            Key::BTN_RIGHT,
+            Key::BTN_MIDDLE,
+            Key::BTN_SIDE,
+            Key::BTN_EXTRA,
+        ] {
             keys.insert(k);
         }
 
         let mut axes: AttributeSet<RelativeAxisType> = AttributeSet::new();
-        for a in [RelativeAxisType::REL_X, RelativeAxisType::REL_Y,
-                  RelativeAxisType::REL_WHEEL, RelativeAxisType::REL_HWHEEL] {
+        for a in [
+            RelativeAxisType::REL_X,
+            RelativeAxisType::REL_Y,
+            RelativeAxisType::REL_WHEEL,
+            RelativeAxisType::REL_HWHEEL,
+        ] {
             axes.insert(a);
         }
 
@@ -41,9 +49,12 @@ impl MouseInjector {
 
         let device = builder
             .name("Manguesechee Virtual Mouse")
-            .with_keys(&keys).context("set mouse keys")?
-            .with_relative_axes(&axes).context("set rel axes")?
-            .build().context("build mouse device")?;
+            .with_keys(&keys)
+            .context("set mouse keys")?
+            .with_relative_axes(&axes)
+            .context("set rel axes")?
+            .build()
+            .context("build mouse device")?;
 
         Ok(Self {
             device,
@@ -55,16 +66,28 @@ impl MouseInjector {
         match event {
             InputEvent::MouseMove { dx, dy } => {
                 let mut evs: Vec<EvdevEvent> = Vec::with_capacity(3);
-                if *dx != 0 { evs.push(EvdevEvent::new(EventType::RELATIVE, RelativeAxisType::REL_X.0, *dx)); }
-                if *dy != 0 { evs.push(EvdevEvent::new(EventType::RELATIVE, RelativeAxisType::REL_Y.0, *dy)); }
+                if *dx != 0 {
+                    evs.push(EvdevEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_X.0,
+                        *dx,
+                    ));
+                }
+                if *dy != 0 {
+                    evs.push(EvdevEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_Y.0,
+                        *dy,
+                    ));
+                }
                 evs.push(syn());
                 self.device.emit(&evs).context("emit MouseMove")?;
             }
             InputEvent::MouseButton { button, pressed } => {
                 let code = match button {
-                    MouseButton::Left     => Key::BTN_LEFT.code(),
-                    MouseButton::Right    => Key::BTN_RIGHT.code(),
-                    MouseButton::Middle   => Key::BTN_MIDDLE.code(),
+                    MouseButton::Left => Key::BTN_LEFT.code(),
+                    MouseButton::Right => Key::BTN_RIGHT.code(),
+                    MouseButton::Middle => Key::BTN_MIDDLE.code(),
                     MouseButton::Other(4) => Key::BTN_SIDE.code(),
                     MouseButton::Other(5) => Key::BTN_EXTRA.code(),
                     MouseButton::Other(_) => return Ok(()),
@@ -74,15 +97,29 @@ impl MouseInjector {
                 } else {
                     self.held_buttons.remove(&code);
                 }
-                self.device.emit(&[
-                    EvdevEvent::new(EventType::KEY, code, if *pressed { 1 } else { 0 }),
-                    syn(),
-                ]).context("emit MouseButton")?;
+                self.device
+                    .emit(&[
+                        EvdevEvent::new(EventType::KEY, code, if *pressed { 1 } else { 0 }),
+                        syn(),
+                    ])
+                    .context("emit MouseButton")?;
             }
             InputEvent::MouseScroll { dx, dy } => {
                 let mut evs: Vec<EvdevEvent> = Vec::with_capacity(3);
-                if *dy != 0.0 { evs.push(EvdevEvent::new(EventType::RELATIVE, RelativeAxisType::REL_WHEEL.0, *dy as i32)); }
-                if *dx != 0.0 { evs.push(EvdevEvent::new(EventType::RELATIVE, RelativeAxisType::REL_HWHEEL.0, *dx as i32)); }
+                if *dy != 0.0 {
+                    evs.push(EvdevEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_WHEEL.0,
+                        *dy as i32,
+                    ));
+                }
+                if *dx != 0.0 {
+                    evs.push(EvdevEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_HWHEEL.0,
+                        *dx as i32,
+                    ));
+                }
                 evs.push(syn());
                 self.device.emit(&evs).context("emit MouseScroll")?;
             }
@@ -96,7 +133,13 @@ impl MouseInjector {
         for &code in &self.held_buttons {
             evs.push(EvdevEvent::new(EventType::KEY, code, 0));
         }
-        for k in [Key::BTN_LEFT, Key::BTN_RIGHT, Key::BTN_MIDDLE, Key::BTN_SIDE, Key::BTN_EXTRA] {
+        for k in [
+            Key::BTN_LEFT,
+            Key::BTN_RIGHT,
+            Key::BTN_MIDDLE,
+            Key::BTN_SIDE,
+            Key::BTN_EXTRA,
+        ] {
             if !self.held_buttons.contains(&k.code()) {
                 evs.push(EvdevEvent::new(EventType::KEY, k.code(), 0));
             }
@@ -114,9 +157,8 @@ impl Drop for MouseInjector {
     }
 }
 
-
 pub struct KeyboardInjector {
-    device:    evdev::uinput::VirtualDevice,
+    device: evdev::uinput::VirtualDevice,
     held_keys: HashSet<u16>,
 }
 
@@ -134,8 +176,10 @@ impl KeyboardInjector {
 
         let device = builder
             .name("Manguesechee Virtual Keyboard")
-            .with_keys(&keys).context("set keyboard keys")?
-            .build().context("build keyboard device")?;
+            .with_keys(&keys)
+            .context("set keyboard keys")?
+            .build()
+            .context("build keyboard device")?;
 
         Ok(Self {
             device,
@@ -151,10 +195,12 @@ impl KeyboardInjector {
                 } else {
                     self.held_keys.remove(&key.0);
                 }
-                self.device.emit(&[
-                    EvdevEvent::new(EventType::KEY, key.0, if *pressed { 1 } else { 0 }),
-                    syn(),
-                ]).context("emit Key")?;
+                self.device
+                    .emit(&[
+                        EvdevEvent::new(EventType::KEY, key.0, if *pressed { 1 } else { 0 }),
+                        syn(),
+                    ])
+                    .context("emit Key")?;
             }
             InputEvent::KeySync { pressed_keys } => {
                 let target_set: HashSet<u16> = pressed_keys.iter().map(|k| k.0).collect();
@@ -199,4 +245,3 @@ impl Drop for KeyboardInjector {
         let _ = self.release_all();
     }
 }
-

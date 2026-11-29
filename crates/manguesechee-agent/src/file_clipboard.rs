@@ -1,4 +1,3 @@
-
 use manguesechee_core::protocol::FileInfo;
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -28,7 +27,10 @@ pub fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < s_bytes.len() {
         if s_bytes[i] == b'%' && i + 2 < s_bytes.len() {
-            if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&s_bytes[i + 1..i + 3]).unwrap_or(""), 16) {
+            if let Ok(b) = u8::from_str_radix(
+                std::str::from_utf8(&s_bytes[i + 1..i + 3]).unwrap_or(""),
+                16,
+            ) {
                 bytes.push(b);
                 i += 3;
                 continue;
@@ -47,7 +49,11 @@ pub fn percent_decode(s: &str) -> String {
 /// - GNOME/Nautilus clipboard headers (`copy\n...`, `cut\n...`)
 /// Returns None if the text does not represent valid existing local files.
 pub fn parse_clipboard_file_uris(text: &str) -> Option<Vec<PathBuf>> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     if lines.is_empty() {
         return None;
     }
@@ -107,7 +113,11 @@ pub fn collect_file_entries(paths: &[PathBuf]) -> (Vec<FileInfo>, Vec<PathBuf>, 
     for root in paths {
         if root.is_file() {
             let size = root.metadata().map(|m| m.len()).unwrap_or(0);
-            let name = root.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             file_infos.push(FileInfo {
                 filename: name,
                 size,
@@ -116,8 +126,18 @@ pub fn collect_file_entries(paths: &[PathBuf]) -> (Vec<FileInfo>, Vec<PathBuf>, 
             disk_paths.push(root.clone());
             total_size += size;
         } else if root.is_dir() {
-            let root_name = root.file_name().unwrap_or_default().to_string_lossy().to_string();
-            collect_dir_entries(root, &root_name, &mut file_infos, &mut disk_paths, &mut total_size);
+            let root_name = root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            collect_dir_entries(
+                root,
+                &root_name,
+                &mut file_infos,
+                &mut disk_paths,
+                &mut total_size,
+            );
         }
     }
 
@@ -139,7 +159,11 @@ fn collect_dir_entries(
                     continue;
                 }
             }
-            let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let file_name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let rel = format!("{rel_prefix}/{file_name}");
             if path.is_file() {
                 let size = path.metadata().map(|m| m.len()).unwrap_or(0);
@@ -160,7 +184,9 @@ fn collect_dir_entries(
 /// Get destination directory in user cache for receiving files.
 pub fn staging_dir(transfer_id: &str) -> PathBuf {
     let base = dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() })))
+        .unwrap_or_else(|| {
+            PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() }))
+        })
         .join("manguesechee")
         .join("staged");
     let _ = std::fs::create_dir_all(&base);
@@ -170,7 +196,9 @@ pub fn staging_dir(transfer_id: &str) -> PathBuf {
 /// Clean old staged transfers, keeping only recent ones.
 pub fn clean_old_staged_dirs() {
     let base = dirs::cache_dir()
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() })))
+        .unwrap_or_else(|| {
+            PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() }))
+        })
         .join("manguesechee")
         .join("staged");
     if let Ok(entries) = std::fs::read_dir(&base) {
@@ -300,18 +328,25 @@ mod tests {
         assert_eq!(path_to_file_uri(path), "file:///home/user/test.txt");
 
         let space_path = Path::new("/home/user/my test file.png");
-        assert_eq!(path_to_file_uri(space_path), "file:///home/user/my%20test%20file.png");
+        assert_eq!(
+            path_to_file_uri(space_path),
+            "file:///home/user/my%20test%20file.png"
+        );
     }
 
     #[test]
     fn test_percent_decode() {
-        assert_eq!(percent_decode("/home/user/my%20file.txt"), "/home/user/my file.txt");
+        assert_eq!(
+            percent_decode("/home/user/my%20file.txt"),
+            "/home/user/my file.txt"
+        );
         assert_eq!(percent_decode("%2Ftmp%2Ftest"), "/tmp/test");
     }
 
     #[test]
     fn test_parse_clipboard_file_uris() {
-        let temp_path = std::env::temp_dir().join(format!("mangue_test_{}.txt", std::process::id()));
+        let temp_path =
+            std::env::temp_dir().join(format!("mangue_test_{}.txt", std::process::id()));
         std::fs::write(&temp_path, "hello").unwrap();
         let path_str = temp_path.to_str().unwrap();
 

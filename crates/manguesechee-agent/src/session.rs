@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tracing::info;
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KnownPeers {
     pub peers: Vec<KnownPeer>,
@@ -12,7 +11,7 @@ pub struct KnownPeers {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnownPeer {
-    pub id:   String,
+    pub id: String,
     pub name: String,
 }
 
@@ -55,13 +54,11 @@ pub fn save_known_peers(peers: &KnownPeers) -> anyhow::Result<()> {
     std::fs::write(&path, text).context("write known_peers.json")
 }
 
-
 /// Generate a random 6-digit verification code like "482 731".
 pub fn generate_code() -> String {
     let n: u32 = rand::thread_rng().gen_range(0..1_000_000);
     format!("{:03} {:03}", n / 1000, n % 1000)
 }
-
 
 /// Block on stdin and ask the user to accept or reject a pairing request.
 /// In daemon mode (no terminal attached), automatically accepts the request and logs it.

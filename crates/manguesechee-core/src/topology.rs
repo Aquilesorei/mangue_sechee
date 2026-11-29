@@ -2,18 +2,18 @@
 //! Represents physical multi-monitor desk arrangement where each screen
 //! has integer coordinates (grid_x, grid_y) relative to the controller (0, 0).
 
-use serde::{Deserialize, Serialize};
 use crate::protocol::Edge;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScreenNode {
-    pub id:        String,
-    pub name:      String,
-    pub address:   Option<String>,
-    pub grid_x:    i32,
-    pub grid_y:    i32,
-    pub width:     u32,
-    pub height:    u32,
+    pub id: String,
+    pub name: String,
+    pub address: Option<String>,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub width: u32,
+    pub height: u32,
     #[serde(default)]
     pub alignment: Option<String>,
 }
@@ -57,7 +57,9 @@ pub struct GridTopology {
 
 impl GridTopology {
     pub fn new() -> Self {
-        Self { screens: Vec::new() }
+        Self {
+            screens: Vec::new(),
+        }
     }
 
     /// Find the nearest unoccupied (x, y) slot starting from (target_x, target_y).
@@ -140,7 +142,8 @@ impl GridTopology {
                 gy,
                 1920,
                 1080,
-            ).with_alignment(p.alignment.clone());
+            )
+            .with_alignment(p.alignment.clone());
             grid.add_or_update(node);
         }
         grid
@@ -148,7 +151,11 @@ impl GridTopology {
 
     pub fn add_or_update(&mut self, mut node: ScreenNode) {
         // If coordinate is already occupied by a different screen, auto-shift to avoid collision/shadowing
-        if let Some(occupant) = self.screens.iter().find(|s| s.id != node.id && s.grid_x == node.grid_x && s.grid_y == node.grid_y) {
+        if let Some(occupant) = self
+            .screens
+            .iter()
+            .find(|s| s.id != node.id && s.grid_x == node.grid_x && s.grid_y == node.grid_y)
+        {
             let free_pos = self.find_free_slot_near(node.grid_x, node.grid_y);
             tracing::warn!(
                 "⚠️ Grid collision: Screen '{}' requested occupied slot ({}, {}) (held by '{}'). Auto-shifted to ({}, {})",
@@ -208,7 +215,11 @@ impl GridTopology {
         }
 
         // Swap if occupied
-        if let Some(occupant) = self.screens.iter_mut().find(|s| s.id != id && s.grid_x == new_x && s.grid_y == new_y) {
+        if let Some(occupant) = self
+            .screens
+            .iter_mut()
+            .find(|s| s.id != id && s.grid_x == new_x && s.grid_y == new_y)
+        {
             occupant.grid_x = old_pos.0;
             occupant.grid_y = old_pos.1;
         }
@@ -265,9 +276,33 @@ mod tests {
     #[test]
     fn test_grid_neighbor_lookup_and_stacking() {
         let mut grid = GridTopology::new();
-        grid.add_or_update(ScreenNode::new("laptop-r1", "Right 1", Some("192.168.1.51:24800".into()), 1, 0, 1920, 1080));
-        grid.add_or_update(ScreenNode::new("laptop-r2", "Right 2", Some("192.168.1.52:24800".into()), 2, 0, 1920, 1080));
-        grid.add_or_update(ScreenNode::new("laptop-top", "Top", Some("192.168.1.53:24800".into()), 0, 1, 1920, 1080));
+        grid.add_or_update(ScreenNode::new(
+            "laptop-r1",
+            "Right 1",
+            Some("192.168.1.51:24800".into()),
+            1,
+            0,
+            1920,
+            1080,
+        ));
+        grid.add_or_update(ScreenNode::new(
+            "laptop-r2",
+            "Right 2",
+            Some("192.168.1.52:24800".into()),
+            2,
+            0,
+            1920,
+            1080,
+        ));
+        grid.add_or_update(ScreenNode::new(
+            "laptop-top",
+            "Top",
+            Some("192.168.1.53:24800".into()),
+            0,
+            1,
+            1920,
+            1080,
+        ));
 
         // From Center (0, 0) Right -> Right 1
         let r1 = grid.find_neighbor((0, 0), Edge::Right).unwrap();
@@ -302,11 +337,17 @@ mod tests {
     fn test_grid_collision_auto_shift() {
         let mut grid = GridTopology::new();
         // Machine 1 at (1, 0)
-        grid.add_or_update(ScreenNode::new("laptop1", "Laptop 1", None, 1, 0, 1920, 1080));
+        grid.add_or_update(ScreenNode::new(
+            "laptop1", "Laptop 1", None, 1, 0, 1920, 1080,
+        ));
         // Machine 2 also requests (1, 0) -> auto-shifted to next free slot (2, 0)
-        grid.add_or_update(ScreenNode::new("laptop2", "Laptop 2", None, 1, 0, 1920, 1080));
+        grid.add_or_update(ScreenNode::new(
+            "laptop2", "Laptop 2", None, 1, 0, 1920, 1080,
+        ));
         // Machine 3 also requests (1, 0) -> auto-shifted to next free slot (3, 0) or adjacent
-        grid.add_or_update(ScreenNode::new("laptop3", "Laptop 3", None, 1, 0, 1920, 1080));
+        grid.add_or_update(ScreenNode::new(
+            "laptop3", "Laptop 3", None, 1, 0, 1920, 1080,
+        ));
 
         assert_eq!(grid.find_by_id("laptop1").unwrap().coord(), (1, 0));
         let l2_coord = grid.find_by_id("laptop2").unwrap().coord();

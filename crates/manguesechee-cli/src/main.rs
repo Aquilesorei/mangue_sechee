@@ -1,4 +1,3 @@
-
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use manguesechee_core::config;
@@ -117,16 +116,9 @@ enum LayoutCommands {
     /// Show ASCII visual 2D grid of screen nodes
     Show,
     /// Set peer screen direction relative to this screen (left, right, above, below)
-    Set {
-        peer: String,
-        position: String,
-    },
+    Set { peer: String, position: String },
     /// Set exact 2D grid coordinates for a peer screen (e.g. 1 0)
-    Grid {
-        peer: String,
-        x: i32,
-        y: i32,
-    },
+    Grid { peer: String, x: i32, y: i32 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -242,7 +234,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-
 fn connect_ipc() -> Result<UnixStream> {
     let path = ipc::socket_path();
     if !path.exists() {
@@ -285,7 +276,6 @@ fn daemon_alive() -> (bool, Option<i32>) {
     (alive, if alive { Some(pid) } else { None })
 }
 
-
 fn print_status(json: bool, waybar: bool) -> Result<()> {
     let (alive, pid) = daemon_alive();
 
@@ -320,7 +310,8 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                 local_name
             };
             let peer_disp = connected_to.as_ref().map(|p| {
-                peers.iter()
+                peers
+                    .iter()
                     .find(|item| item.address == *p || p.contains(&item.address))
                     .map(|item| item.effective_display_name())
                     .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", p))
@@ -339,7 +330,11 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                 disp,
                 peer_disp.as_deref().unwrap_or("Ready (local)"),
                 if cursor_locked { "Locked" } else { "Unlocked" },
-                if tls_active { "Active (TLS 1.3)" } else { "Disabled" }
+                if tls_active {
+                    "Active (TLS 1.3)"
+                } else {
+                    "Disabled"
+                }
             );
 
             println!(
@@ -426,7 +421,8 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
             println!(
                 "  Connection:  {}",
                 if let Some(ref p) = connected_to {
-                    let peer_disp = peers.iter()
+                    let peer_disp = peers
+                        .iter()
                         .find(|item| item.address == *p || p.contains(&item.address))
                         .map(|item| item.effective_display_name())
                         .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", p));
@@ -443,10 +439,7 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                     "🔓 UNLOCKED (edge gliding enabled)"
                 }
             );
-            println!(
-                "  Edge Delay:  {} ms resistance",
-                edge_delay_ms
-            );
+            println!("  Edge Delay:  {} ms resistance", edge_delay_ms);
             println!(
                 "  Security:    {} (Configured: {})",
                 if tls_active {
@@ -458,11 +451,19 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
             );
             println!(
                 "  Discovery:   {}",
-                if discovery { "mDNS Enabled" } else { "Disabled" }
+                if discovery {
+                    "mDNS Enabled"
+                } else {
+                    "Disabled"
+                }
             );
             println!(
                 "  Clipboard:   File transfer {}",
-                if file_transfer_enabled { "Enabled" } else { "Disabled" }
+                if file_transfer_enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
             );
             println!(
                 "  Topology:    {}",
@@ -505,7 +506,9 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
 
             println!("\n  Peers ({}):", peers.len());
             if peers.is_empty() {
-                println!("    No peers discovered yet. Ensure peers are on LAN with discovery enabled.");
+                println!(
+                    "    No peers discovered yet. Ensure peers are on LAN with discovery enabled."
+                );
             } else {
                 for p in &peers {
                     let status_bullet = if p.connected {
@@ -517,7 +520,12 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
                     };
                     println!(
                         "    • {:<20} {:<22} {:<14} Grid: ({:>2}, {:>2}) [{}]",
-                        p.effective_display_name(), p.address, status_bullet, p.grid_x, p.grid_y, p.position
+                        p.effective_display_name(),
+                        p.address,
+                        status_bullet,
+                        p.grid_x,
+                        p.grid_y,
+                        p.position
                     );
                 }
             }
@@ -546,7 +554,11 @@ fn cmd_connect(target: &str) -> Result<()> {
                 || p.display_name.eq_ignore_ascii_case(clean)
                 || p.effective_display_name().eq_ignore_ascii_case(clean)
         }) {
-            println!("Resolved peer '{}' → {}", p.effective_display_name(), p.address);
+            println!(
+                "Resolved peer '{}' → {}",
+                p.effective_display_name(),
+                p.address
+            );
             addr = p.address.clone();
         }
     }
@@ -646,12 +658,16 @@ fn cmd_peers(json: bool) -> Result<()> {
         }
 
         println!("PEERS ({} discovered / configured):", peers.len());
-        println!("----------------------------------------------------------------------------------");
+        println!(
+            "----------------------------------------------------------------------------------"
+        );
         println!(
             "{:<20} {:<22} {:<12} {:<12} {:<8}",
             "NAME", "ADDRESS", "STATUS", "GRID", "POSITION"
         );
-        println!("----------------------------------------------------------------------------------");
+        println!(
+            "----------------------------------------------------------------------------------"
+        );
         for p in &peers {
             let status = if p.connected {
                 "Connected"
@@ -662,10 +678,17 @@ fn cmd_peers(json: bool) -> Result<()> {
             };
             println!(
                 "{:<20} {:<22} {:<12} ({:>2}, {:>2})   {:<8}",
-                p.effective_display_name(), p.address, status, p.grid_x, p.grid_y, p.position
+                p.effective_display_name(),
+                p.address,
+                status,
+                p.grid_x,
+                p.grid_y,
+                p.position
             );
         }
-        println!("----------------------------------------------------------------------------------");
+        println!(
+            "----------------------------------------------------------------------------------"
+        );
     } else {
         bail!("Could not retrieve peers list.");
     }
@@ -703,12 +726,14 @@ fn cmd_layout(sub: Option<LayoutCommands>, json: bool) -> Result<()> {
                 println!();
 
                 // Build a 5x3 grid representation (-2..=2, -1..=1)
-                for gy in ( -1..=1 ).rev() {
+                for gy in (-1..=1).rev() {
                     let mut row_slots = Vec::new();
                     for gx in -2..=2 {
                         if gx == 0 && gy == 0 {
                             row_slots.push(format!("*LOCAL ({local_name})*"));
-                        } else if let Some(p) = peers.iter().find(|p| p.grid_x == gx && p.grid_y == gy) {
+                        } else if let Some(p) =
+                            peers.iter().find(|p| p.grid_x == gx && p.grid_y == gy)
+                        {
                             let mark = if p.connected { " [CONN]" } else { "" };
                             row_slots.push(format!("{}{}", p.name, mark));
                         } else {
@@ -759,7 +784,9 @@ fn cmd_layout(sub: Option<LayoutCommands>, json: bool) -> Result<()> {
                 AgentEvent::Ok => {
                     println!("✓ 2D Grid coordinates for '{peer}' set to ({x}, {y})");
                 }
-                AgentEvent::Error { message } => bail!("Failed to update grid coordinates: {message}"),
+                AgentEvent::Error { message } => {
+                    bail!("Failed to update grid coordinates: {message}")
+                }
                 _ => {}
             }
         }
@@ -821,7 +848,10 @@ fn cmd_config(sub: Option<ConfigCommands>) -> Result<()> {
                 println!("# Configuration: {}\n", path.display());
                 println!("{content}");
             } else {
-                println!("# Configuration file does not exist yet at {}", path.display());
+                println!(
+                    "# Configuration file does not exist yet at {}",
+                    path.display()
+                );
                 println!("# Default configuration:");
                 let def = config::Config::default();
                 println!("{}", toml::to_string_pretty(&def)?);
@@ -836,7 +866,10 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
         DaemonCommands::Start => {
             let (alive, pid) = daemon_alive();
             if alive {
-                println!("Agent daemon is already running (PID: {}).", pid.unwrap_or(0));
+                println!(
+                    "Agent daemon is already running (PID: {}).",
+                    pid.unwrap_or(0)
+                );
                 return Ok(());
             }
 
@@ -851,7 +884,10 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
                     std::thread::sleep(Duration::from_millis(500));
                     let (now_alive, pid_now) = daemon_alive();
                     if now_alive {
-                        println!("✓ Daemon started via systemd (PID: {}).", pid_now.unwrap_or(0));
+                        println!(
+                            "✓ Daemon started via systemd (PID: {}).",
+                            pid_now.unwrap_or(0)
+                        );
                         started = true;
                     }
                 }
@@ -872,7 +908,10 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
                     .spawn()
                 {
                     Ok(child) => {
-                        println!("✓ Spawned manguesechee-agent directly (PID: {}).", child.id());
+                        println!(
+                            "✓ Spawned manguesechee-agent directly (PID: {}).",
+                            child.id()
+                        );
                     }
                     Err(e) => {
                         bail!("Failed to start daemon: {e}");
@@ -913,7 +952,10 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
         DaemonCommands::Status => {
             let (alive, pid) = daemon_alive();
             if alive {
-                println!("● manguesechee-agent: ACTIVE / RUNNING (PID: {})", pid.unwrap_or(0));
+                println!(
+                    "● manguesechee-agent: ACTIVE / RUNNING (PID: {})",
+                    pid.unwrap_or(0)
+                );
             } else {
                 println!("○ manguesechee-agent: INACTIVE / STOPPED");
             }
@@ -958,7 +1000,8 @@ fn cmd_send_file(path: &Path) -> Result<()> {
         bail!("File or directory does not exist: {}", path.display());
     }
 
-    let canonical = path.canonicalize()
+    let canonical = path
+        .canonicalize()
         .with_context(|| format!("Could not resolve path: {}", path.display()))?;
 
     let uri = format!("file://{}", canonical.display());

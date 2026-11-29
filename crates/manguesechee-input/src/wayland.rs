@@ -64,7 +64,12 @@ pub fn try_detect_screen_size() -> Option<(u32, u32)> {
                 for line in content.lines() {
                     if let Some((w, h)) = parse_mode(line) {
                         if w > 0 && h > 0 {
-                            info!("detected display geometry from DRM ({:?}): {}×{}", p.file_name().unwrap_or_default(), w, h);
+                            info!(
+                                "detected display geometry from DRM ({:?}): {}×{}",
+                                p.file_name().unwrap_or_default(),
+                                w,
+                                h
+                            );
                             return Some((w, h));
                         }
                     }
@@ -74,7 +79,10 @@ pub fn try_detect_screen_size() -> Option<(u32, u32)> {
     }
 
     // 2. Fallback via kscreen-doctor (KDE Plasma)
-    if let Ok(output) = std::process::Command::new("kscreen-doctor").arg("-o").output() {
+    if let Ok(output) = std::process::Command::new("kscreen-doctor")
+        .arg("-o")
+        .output()
+    {
         if output.status.success() {
             let s = String::from_utf8_lossy(&output.stdout);
             if let Some((w, h)) = parse_kscreen_doctor_output(&s) {
@@ -93,7 +101,10 @@ pub fn try_detect_screen_size() -> Option<(u32, u32)> {
                 if trimmed.contains("(current)") || trimmed.contains("preferred") {
                     if let Some(mode_str) = trimmed.split_whitespace().next() {
                         if let Some(dims) = parse_mode(mode_str) {
-                            info!("detected display geometry from wlr-randr: {}×{}", dims.0, dims.1);
+                            info!(
+                                "detected display geometry from wlr-randr: {}×{}",
+                                dims.0, dims.1
+                            );
                             return Some(dims);
                         }
                     }
@@ -112,7 +123,10 @@ pub fn try_detect_screen_size() -> Option<(u32, u32)> {
                         if token.contains('x') {
                             let clean = token.split('+').next().unwrap_or(token);
                             if let Some(dims) = parse_mode(clean) {
-                                info!("detected display geometry from xrandr: {}×{}", dims.0, dims.1);
+                                info!(
+                                    "detected display geometry from xrandr: {}×{}",
+                                    dims.0, dims.1
+                                );
                                 return Some(dims);
                             }
                         }
@@ -162,7 +176,9 @@ fn parse_kscreen_doctor_output(s: &str) -> Option<(u32, u32)> {
 
 fn parse_kscreen_token(token: &str) -> Option<(u32, u32)> {
     // Format: "1:3072x1920@60.14*!" or "*1:3072x1920"
-    let clean = token.trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '@' && c != 'x' && c != '.');
+    let clean = token.trim_matches(|c: char| {
+        !c.is_alphanumeric() && c != ':' && c != '@' && c != 'x' && c != '.'
+    });
     let mode_str = clean.split(':').nth(1).unwrap_or(clean);
     let resolution = mode_str.split('@').next().unwrap_or(mode_str);
     parse_mode(resolution)
@@ -186,7 +202,7 @@ mod tests {
         assert_eq!(parse_mode("1920x1080"), Some((1920, 1080)));
         assert_eq!(parse_mode("2560x1440"), Some((2560, 1440)));
         assert_eq!(parse_mode("1024x768i"), Some((1024, 768)));
-        assert_eq!(parse_mode("invalid"),   None);
+        assert_eq!(parse_mode("invalid"), None);
     }
 
     #[test]

@@ -1,35 +1,34 @@
-
 use manguesechee_core::protocol::Edge;
 use std::time::{Duration, Instant};
 use tracing::debug;
 
 pub struct EdgeDetector {
-    x:                  f64,
-    y:                  f64,
-    width:              f64,
-    height:             f64,
-    corner_deadzone:    f64,
-    switch_delay:       Duration,
-    contact_start:      Option<(Edge, Instant)>,
-    locked:             bool,
-    allowed_edge:       Option<Edge>,
-    entry_cooldown:     Option<(Instant, Duration)>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    corner_deadzone: f64,
+    switch_delay: Duration,
+    contact_start: Option<(Edge, Instant)>,
+    locked: bool,
+    allowed_edge: Option<Edge>,
+    entry_cooldown: Option<(Instant, Duration)>,
     velocity_threshold: f64,
 }
 
 impl EdgeDetector {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
-            x:                  width  as f64 / 2.0,
-            y:                  height as f64 / 2.0,
-            width:              width  as f64,
-            height:             height as f64,
-            corner_deadzone:    50.0,
-            switch_delay:       Duration::from_millis(0),
-            contact_start:      None,
-            locked:             false,
-            allowed_edge:       None,
-            entry_cooldown:     None,
+            x: width as f64 / 2.0,
+            y: height as f64 / 2.0,
+            width: width as f64,
+            height: height as f64,
+            corner_deadzone: 50.0,
+            switch_delay: Duration::from_millis(0),
+            contact_start: None,
+            locked: false,
+            allowed_edge: None,
+            entry_cooldown: None,
             velocity_threshold: 20.0,
         }
     }
@@ -49,13 +48,21 @@ impl EdgeDetector {
     }
 
     #[allow(dead_code)]
-    pub fn x(&self) -> f64 { self.x }
+    pub fn x(&self) -> f64 {
+        self.x
+    }
     #[allow(dead_code)]
-    pub fn y(&self) -> f64 { self.y }
+    pub fn y(&self) -> f64 {
+        self.y
+    }
     #[allow(dead_code)]
-    pub fn width(&self) -> f64 { self.width }
+    pub fn width(&self) -> f64 {
+        self.width
+    }
     #[allow(dead_code)]
-    pub fn height(&self) -> f64 { self.height }
+    pub fn height(&self) -> f64 {
+        self.height
+    }
 
     #[allow(dead_code)]
     pub fn set_switch_delay(&mut self, delay: Duration) {
@@ -167,7 +174,10 @@ impl EdgeDetector {
             return None;
         }
 
-        debug!("cursor at ({:.0}, {:.0}) / ({:.0}, {:.0})", self.x, self.y, self.width, self.height);
+        debug!(
+            "cursor at ({:.0}, {:.0}) / ({:.0}, {:.0})",
+            self.x, self.y, self.width, self.height
+        );
 
         let is_allowed = |edge: Edge, allowed: Option<Edge>| -> bool {
             match allowed {
@@ -241,14 +251,13 @@ impl EdgeDetector {
             }
         }
 
-        let clamp_to_edge = |x: &mut f64, y: &mut f64, width: f64, height: f64, edge: Edge| {
-            match edge {
+        let clamp_to_edge =
+            |x: &mut f64, y: &mut f64, width: f64, height: f64, edge: Edge| match edge {
                 Edge::Right => *x = width - 1.0,
                 Edge::Left => *x = 0.0,
                 Edge::Bottom => *y = height - 1.0,
                 Edge::Top => *y = 0.0,
-            }
-        };
+            };
 
         match candidate {
             Some(edge) => {
@@ -259,7 +268,8 @@ impl EdgeDetector {
                     Edge::Top => (-dy) as f64,
                 };
 
-                let is_fast = self.velocity_threshold > 0.0 && approach_speed >= self.velocity_threshold;
+                let is_fast =
+                    self.velocity_threshold > 0.0 && approach_speed >= self.velocity_threshold;
 
                 if is_fast {
                     // Fast flick into edge: cross immediately
@@ -277,13 +287,25 @@ impl EdgeDetector {
                                     self.contact_start = None;
                                     Some(edge)
                                 } else {
-                                    clamp_to_edge(&mut self.x, &mut self.y, self.width, self.height, edge);
+                                    clamp_to_edge(
+                                        &mut self.x,
+                                        &mut self.y,
+                                        self.width,
+                                        self.height,
+                                        edge,
+                                    );
                                     None
                                 }
                             }
                             _ => {
                                 self.contact_start = Some((edge, Instant::now()));
-                                clamp_to_edge(&mut self.x, &mut self.y, self.width, self.height, edge);
+                                clamp_to_edge(
+                                    &mut self.x,
+                                    &mut self.y,
+                                    self.width,
+                                    self.height,
+                                    edge,
+                                );
                                 None
                             }
                         }
@@ -302,13 +324,25 @@ impl EdgeDetector {
                                     self.contact_start = None;
                                     Some(edge)
                                 } else {
-                                    clamp_to_edge(&mut self.x, &mut self.y, self.width, self.height, edge);
+                                    clamp_to_edge(
+                                        &mut self.x,
+                                        &mut self.y,
+                                        self.width,
+                                        self.height,
+                                        edge,
+                                    );
                                     None
                                 }
                             }
                             _ => {
                                 self.contact_start = Some((edge, Instant::now()));
-                                clamp_to_edge(&mut self.x, &mut self.y, self.width, self.height, edge);
+                                clamp_to_edge(
+                                    &mut self.x,
+                                    &mut self.y,
+                                    self.width,
+                                    self.height,
+                                    edge,
+                                );
                                 None
                             }
                         }
