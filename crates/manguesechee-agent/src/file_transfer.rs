@@ -19,17 +19,25 @@ struct Entry {
     received: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum EntryAccess {
+    CreateFile,
+    CreateDirectory,
+    Append,
+}
+
 // Walk relative to directory descriptors so symlink substitution cannot
 // redirect a chunk outside the private staging directory.
-fn open_entry(root: &File, path: &Path, create: bool) -> anyhow::Result<File> {
+fn open_entry(root: &File, path: &Path, access: EntryAccess) -> anyhow::Result<File> {
     let mut dir = root.try_clone()?;
     let mut parts = path.components().peekable();
     while let Some(component) = parts.next() {
         let Component::Normal(name) = component else {
             anyhow::bail!("invalid file path");
         };
-        if parts.peek().is_none() {
-            let flags = if create {
+        let last = parts.peek().is_none();
+        if last && access != EntryAccess::CreateDirectory {
+            let flags = if access == EntryAccess::CreateFile {
                 OFlags::CREATE | OFlags::EXCL
             } else {
                 OFlags::APPEND
@@ -42,7 +50,7 @@ fn open_entry(root: &File, path: &Path, create: bool) -> anyhow::Result<File> {
             )?
             .into());
         }
-        if create {
+        if access != EntryAccess::Append {
             match mkdirat(&dir, name, Mode::from_raw_mode(0o700)) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => (),
                 Err(e) => return Err(e.into()),
@@ -55,6 +63,9 @@ fn open_entry(root: &File, path: &Path, create: bool) -> anyhow::Result<File> {
             Mode::empty(),
         )?
         .into();
+        if last {
+            return Ok(dir);
+        }
     }
     anyhow::bail!("empty path")
 }
@@ -80,7 +91,9 @@ impl ActiveReceiver {
                 && total <= limit,
             "invalid transfer size"
         );
+        use std::os::unix::fs::PermissionsExt;
         let staging = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .prefix(".incoming-")
             .tempdir_in(base)?;
         let root = File::open(staging.path())?;
@@ -88,6 +101,7 @@ impl ActiveReceiver {
         let mut entries = Vec::new();
         let mut tops = Vec::new();
         let mut seen = HashSet::new();
+        let mut manifest_paths = HashSet::new();
         for f in files {
             let path = PathBuf::from(f.relative_path.unwrap_or(f.filename));
             ensure!(
@@ -98,7 +112,17 @@ impl ActiveReceiver {
             if seen.insert(first.to_owned()) {
                 tops.push(PathBuf::from(first));
             }
-            open_entry(&root, &path, true)?;
+            ensure!(
+                manifest_paths.insert(path.clone()),
+                "duplicate manifest path"
+            );
+            let access = if f.is_directory {
+                ensure!(f.size == 0, "directory with nonzero size");
+                EntryAccess::CreateDirectory
+            } else {
+                EntryAccess::CreateFile
+            };
+            open_entry(&root, &path, access)?;
             entries.push(Entry {
                 path,
                 size: f.size,
@@ -124,7 +148,7 @@ impl ActiveReceiver {
                 && data.len() as u64 <= file.size - offset,
             "invalid chunk offset or length"
         );
-        open_entry(&self.root, &file.path, false)?.write_all(data)?;
+        open_entry(&self.root, &file.path, EntryAccess::Append)?.write_all(data)?;
         file.received += data.len() as u64;
         self.bytes_received += data.len() as u64;
         Ok(())
@@ -367,7 +391,10 @@ pub async fn send_fast_transfer(
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total_sent = 0u64;
 
-    for (idx, path) in disk_paths.iter().enumerate() {
+    for (idx, (entry, path)) in files.iter().zip(&disk_paths).enumerate() {
+        if entry.is_directory {
+            continue;
+        }
         let mut f = File::open(path)?;
         let mut offset = 0u64;
         let file_len = f.metadata()?.len();
@@ -435,99 +462,78 @@ pub fn spawn_background_sender(
     files: Vec<FileInfo>,
     disk_paths: Vec<PathBuf>,
     total_size: u64,
-    ipc_state: SharedState,
+    state: SharedState,
 ) {
-    let transfer_id = uuid::Uuid::new_v4().to_string();
-    let first_name = files
-        .first()
-        .map(|f| f.filename.clone())
-        .unwrap_or_else(|| "files".into());
-    info!(
-        "spawning dedicated background file sender for '{first_name}' ({} bytes) to {peer_addr}",
-        total_size
-    );
-
-    let size_str = file_clipboard::format_bytes(total_size);
-    let start_msg = if files.len() == 1 {
-        format!("📤 Envoi de '{first_name}' ({size_str})…")
-    } else {
-        format!("📤 Envoi de {} fichiers ({size_str})…", files.len())
-    };
-    file_clipboard::show_notification("Manguesechee", &start_msg);
-
-    let first_name_done = first_name.clone();
-    let files_count = files.len();
     tokio::spawn(async move {
+        let id = uuid::Uuid::new_v4().to_string();
+        if let Err(e) =
+            send_background(&peer_addr, &id, files, disk_paths, total_size, &state).await
         {
-            let mut s = ipc_state.lock().unwrap();
-            s.active_transfers.push(FileTransferInfo {
-                transfer_id: transfer_id.clone(),
-                filename: first_name.clone(),
-                bytes_transferred: 0,
-                total_bytes: total_size,
-                is_receiving: false,
-            });
-        }
-
-        let result: anyhow::Result<()> = async {
-            let (ticket, name) = {
-                let state = ipc_state.lock().unwrap();
-                let (ticket, _) = state
-                    .sessions
-                    .live
-                    .iter()
-                    .find(|(_, c)| c.address == peer_addr)
-                    .context("no active control session")?;
-                (*ticket, state.local_name.clone())
-            };
-            let mut transport = manguesechee_network::connect(&peer_addr).await?;
-            crate::session::client_tls(&mut transport, &name).await?;
-            let _guard = crate::session::attach_file(&ipc_state, ticket, &transport)?;
-            transport
-                .send(&Message::FileSession {
-                    transfer_id: transfer_id.clone(),
-                    ticket,
-                })
-                .await?;
-            run_background_stream(
-                &mut transport,
-                transfer_id.clone(),
-                files,
-                disk_paths,
-                total_size,
-                &ipc_state,
-            )
-            .await
-        }
-        .await;
-        let stream_ok = result.is_ok();
-        if let Err(e) = result {
-            warn!("background file transfer failed: {e:#}");
-        }
-        let mut s = ipc_state.lock().unwrap();
-        s.active_transfers.retain(|t| t.transfer_id != transfer_id);
-        if stream_ok {
-            let done_msg = if files_count == 1 {
-                format!("✅ Envoi terminé : '{first_name_done}'")
-            } else {
-                format!("✅ Envoi terminé de {files_count} fichiers")
-            };
-            file_clipboard::show_notification("Manguesechee", &done_msg);
-
-            s.transfer_history.insert(
-                0,
-                TransferHistoryEntry {
-                    filename: first_name,
-                    total_bytes: total_size,
-                    completed_at: current_timestamp(),
-                    is_receiving: false,
-                },
-            );
-            if s.transfer_history.len() > 15 {
-                s.transfer_history.truncate(15);
-            }
+            warn!("file transfer failed: {e:#}");
+            state.lock().unwrap().last_error = Some(format!("File transfer failed: {e}"));
         }
     });
+}
+
+pub async fn send_background(
+    peer_addr: &str,
+    id: &str,
+    files: Vec<FileInfo>,
+    disk_paths: Vec<PathBuf>,
+    total_size: u64,
+    state: &SharedState,
+) -> anyhow::Result<()> {
+    let first = files
+        .first()
+        .context("no transferable files")?
+        .filename
+        .clone();
+    let (ticket, name) = {
+        let s = state.lock().unwrap();
+        ensure!(
+            s.file_transfer_enabled && s.clipboard_enabled,
+            "file sharing is disabled"
+        );
+        let (ticket, _) = s
+            .sessions
+            .live
+            .iter()
+            .find(|(_, c)| {
+                c.address == peer_addr && c.files_enabled.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .context("peer unavailable or file sharing disabled")?;
+        (*ticket, s.local_name.clone())
+    };
+    let progress = Progress::start(id, &first, total_size, false, state)?;
+    let mut transport = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        manguesechee_network::connect(peer_addr),
+    )
+    .await??;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::session::client_tls(&mut transport, &name),
+    )
+    .await??;
+    let _guard = crate::session::attach_file(state, ticket, &transport)?;
+    transport
+        .send(&Message::FileSession {
+            transfer_id: id.into(),
+            ticket,
+        })
+        .await?;
+    run_background_stream(
+        &mut transport,
+        id.into(),
+        files,
+        disk_paths,
+        total_size,
+        state,
+    )
+    .await?;
+    progress.completed(first.clone(), total_size, false);
+    file_clipboard::show_notification("Manguesechee", &format!("Received by {peer_addr}: {first}"));
+    Ok(())
 }
 
 async fn run_background_stream(
@@ -542,7 +548,7 @@ async fn run_background_stream(
     transport
         .send(&Message::FileTransferOffer {
             transfer_id: transfer_id.clone(),
-            files,
+            files: files.clone(),
             total_size,
             is_background: true,
         })
@@ -552,7 +558,10 @@ async fn run_background_stream(
     let mut total_sent = 0u64;
 
     // 3. Stream chunks
-    for (idx, path) in disk_paths.iter().enumerate() {
+    for (idx, (entry, path)) in files.iter().zip(&disk_paths).enumerate() {
+        if entry.is_directory {
+            continue;
+        }
         let mut f = File::open(path)?;
         let mut offset = 0u64;
         let file_len = f.metadata()?.len();
@@ -671,6 +680,7 @@ mod tests {
     use super::*;
     fn entry(path: &str, size: u64) -> FileInfo {
         FileInfo {
+            is_directory: false,
             filename: "file".into(),
             relative_path: Some(path.into()),
             size,
@@ -714,7 +724,7 @@ mod tests {
         let base = tempfile::tempdir()?;
         let root = File::open(base.path())?;
         std::os::unix::fs::symlink(base.path(), base.path().join("link"))?;
-        assert!(open_entry(&root, Path::new("link/a"), true).is_err());
+        assert!(open_entry(&root, Path::new("link/a"), EntryAccess::CreateFile).is_err());
         Ok(())
     }
 }

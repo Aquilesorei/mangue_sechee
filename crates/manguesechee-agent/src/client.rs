@@ -468,7 +468,15 @@ pub async fn connect_to(
             enabled: initial_files_allowed,
         })
         .await;
-    let peer_files_enabled = Arc::new(AtomicBool::new(true));
+    let peer_files_enabled = ipc_state
+        .lock()
+        .unwrap()
+        .sessions
+        .live
+        .get(&_session.1)
+        .ok_or_else(|| anyhow::anyhow!("session closed"))?
+        .files_enabled
+        .clone();
 
     let (routed_tx, mut routed_rx) = mpsc::channel(512);
     let router = ipc_state
@@ -500,39 +508,79 @@ pub async fn connect_to(
     let result: anyhow::Result<()> = async {
         loop {
             let message = tokio::select! {
-                item=routed_rx.recv()=>match item {Some(msg)=>msg,None=>break},
-                signal=signals.recv()=>match signal {
-                    Some(InboundSignal::Pong)=>{missed=0;continue;}
-                    Some(InboundSignal::ReturnControl(edge,ratio))=>{
-                        router.send(crate::routing::Command::Returned{id:peer.id.clone(),session:_session.1,edge,ratio})?;
+                item = routed_rx.recv() => match item {
+                    Some(msg) => msg,
+                    None => break,
+                },
+                signal = signals.recv() => match signal {
+                    Some(InboundSignal::Pong) => {
+                        missed = 0;
                         continue;
                     }
-                    Some(InboundSignal::Disconnected(reason))=>{info!("session closed: {reason}");break;}
-                    None=>break,
+                    Some(InboundSignal::ReturnControl(edge, ratio)) => {
+                        router.send(crate::routing::Command::Returned {
+                            id: peer.id.clone(),
+                            session: _session.1,
+                            edge,
+                            ratio,
+                        })?;
+                        continue;
+                    }
+                    Some(InboundSignal::Disconnected(reason)) => {
+                        info!("session closed: {reason}");
+                        break;
+                    }
+                    None => break,
                 },
-                _=heartbeat.tick()=>{anyhow::ensure!(missed<4,"peer heartbeat expired");missed+=1;Message::Ping}
-                item=broadcasts.recv()=>match item {
-                    Ok(Message::Goodbye)=>break,
-                    Ok(Message::TopologySync{target,..}) if target != peer.id=>continue,
-                    Ok(msg)=>msg,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,
-                    Err(_)=>break,
+                _ = heartbeat.tick() => {
+                    anyhow::ensure!(missed < 4, "peer heartbeat expired");
+                    missed += 1;
+                    Message::Ping
                 },
-                item=clips.recv()=>match item {
-                    Some(Message::ClipboardSync{text})=>{
-                        if !ipc_state.lock().unwrap().clipboard_enabled {continue;}
-                        if let Some(paths)=crate::file_clipboard::parse_clipboard_file_uris(&text) {
-                            if ipc_state.lock().unwrap().file_transfer_enabled && peer_files_enabled.load(Ordering::SeqCst) {
-                                let (files,paths,total)=crate::file_clipboard::collect_file_entries(&paths);
-                                let limit=manguesechee_core::config::load()?.clipboard.background_limit_mb;
-                                if total<=u64::from(limit)*1024*1024 {crate::file_transfer::spawn_background_sender(addr.into(),files,paths,total,ipc_state.clone());}
+                item = broadcasts.recv() => match item {
+                    Ok(Message::Goodbye) => break,
+                    Ok(Message::TopologySync { target, .. }) if target != peer.id => continue,
+                    Ok(msg) => msg,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                item = clips.recv() => match item {
+                    Some(Message::ClipboardSync { text }) => {
+                        if !ipc_state.lock().unwrap().clipboard_enabled {
+                            continue;
+                        }
+                        if let Some(paths) = crate::file_clipboard::parse_clipboard_file_uris(&text) {
+                            if ipc_state.lock().unwrap().file_transfer_enabled
+                                && peer_files_enabled.load(Ordering::SeqCst)
+                            {
+                                let (files, paths, total) = match crate::file_clipboard::collect_checked(&paths)
+                                {
+                                    Ok(batch) => batch,
+                                    Err(e) => {
+                                        warn!("file selection failed: {e}");
+                                        continue;
+                                    }
+                                };
+                                let limit = manguesechee_core::config::load()?
+                                    .clipboard
+                                    .background_limit_mb;
+                                if total <= u64::from(limit) * 1024 * 1024 {
+                                    crate::file_transfer::spawn_background_sender(
+                                        addr.into(),
+                                        files,
+                                        paths,
+                                        total,
+                                        ipc_state.clone(),
+                                    );
+                                }
                             }
                             continue;
                         }
-                        Message::ClipboardSync{text}
+                        Message::ClipboardSync { text }
                     }
-                    Some(msg)=>msg,None=>break,
-                }
+                    Some(msg) => msg,
+                    None => break,
+                },
             };
             tokio::time::timeout(Duration::from_millis(750),sender.send(&message)).await??;
         }

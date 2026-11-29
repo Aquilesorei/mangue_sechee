@@ -153,10 +153,6 @@ impl HotkeyMatcher {
             _ => {}
         }
 
-        if !self.enabled {
-            return None;
-        }
-
         // Shortcuts only trigger on key-down
         if !pressed {
             return None;
@@ -167,16 +163,20 @@ impl HotkeyMatcher {
         let shift = self.shift_held();
         let meta = self.meta_held();
 
+        // Built-in hardwired emergency escape: Ctrl + Alt + Escape is ALWAYS active for safety
+        if ctrl && alt && key == KeyCode::KEY_ESC {
+            return Some(HotkeyAction::EmergencyEscape);
+        }
+
+        if !self.enabled {
+            return None;
+        }
+
         // 2. Emergency escape (highest priority)
         if let Some(ref combo) = self.emergency_escape {
             if combo.matches(key, ctrl, alt, shift, meta) {
                 return Some(HotkeyAction::EmergencyEscape);
             }
-        }
-
-        // Built-in hardwired emergency escape: Ctrl + Alt + Escape is ALWAYS active for safety
-        if ctrl && alt && key == KeyCode::KEY_ESC {
-            return Some(HotkeyAction::EmergencyEscape);
         }
 
         // 3. Directional spatial grid navigation: Ctrl + Alt + Arrow keys
@@ -244,6 +244,22 @@ mod tests {
 
         let none = HotkeyCombo::parse("None");
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn emergency_escape_works_with_configurable_hotkeys_disabled() {
+        let cfg = HotkeyConfig {
+            enabled: false,
+            ..HotkeyConfig::default()
+        };
+        let mut matcher = HotkeyMatcher::from_config(&cfg);
+        matcher.process_key(KeyCode::KEY_LEFTCTRL, true);
+        matcher.process_key(KeyCode::KEY_LEFTALT, true);
+        assert_eq!(matcher.process_key(KeyCode::KEY_RIGHT, true), None);
+        assert_eq!(
+            matcher.process_key(KeyCode::KEY_ESC, true),
+            Some(HotkeyAction::EmergencyEscape)
+        );
     }
 
     #[test]

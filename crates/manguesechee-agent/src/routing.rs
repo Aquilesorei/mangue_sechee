@@ -131,6 +131,13 @@ type Capture = (
     watch::Sender<bool>,
 );
 
+async fn next_input(capture: &mut Option<Capture>) -> Option<InputEvent> {
+    match capture {
+        Some((events, _, _)) => events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 pub fn spawn(opts: &Opts, cfg: &config::Config, state: SharedState) -> Control {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mouse = opts.mouse_path.clone();
@@ -149,46 +156,93 @@ pub fn spawn(opts: &Opts, cfg: &config::Config, state: SharedState) -> Control {
         loop {
             let previous = router.active.clone();
             tokio::select! {
-                cmd=rx.recv() => match cmd {
+                cmd = rx.recv() => match cmd {
                     None => break,
-                    Some(Command::Register{id,address,session,writer}) => {
-                        if router.routes.contains_key(&id) { continue; }
-                        router.routes.insert(id,Route{address,session,writer});
+                    Some(Command::Register {
+                        id,
+                        address,
+                        session,
+                        writer,
+                    }) => {
+                        if router.routes.contains_key(&id) {
+                            continue;
+                        }
+                        router.routes.insert(
+                            id,
+                            Route {
+                                address,
+                                session,
+                                writer,
+                            },
+                        );
                         if capture.is_none() {
-                            let mice=mouse.clone().map(|p|vec![p]).unwrap_or_else(manguesechee_input::find_all_mice);
-                            let keys=keyboard.clone().map(|p|vec![p]).unwrap_or_else(manguesechee_input::find_all_keyboards);
-                            capture=Some(crate::client::spawn_capture_workers(mice,keys));
+                            let mice = mouse
+                                .clone()
+                                .map(|p| vec![p])
+                                .unwrap_or_else(manguesechee_input::find_all_mice);
+                            let keys = keyboard
+                                .clone()
+                                .map(|p| vec![p])
+                                .unwrap_or_else(manguesechee_input::find_all_keyboards);
+                            capture = Some(crate::client::spawn_capture_workers(mice, keys));
                         }
                     }
-                    Some(Command::Closed{id,session}) => router.close(&id,session),
-                    Some(Command::Returned{id,session,edge:exit,ratio}) => {
-                        if router.active.as_ref()==Some(&id) && router.routes.get(&id).is_some_and(|r|r.session==session) {
-                            router.cross(&state,exit,ratio);
-                            if router.active.is_none(){edge.place_at_entry_ratio(&exit.opposite(),ratio);}
+                    Some(Command::Closed { id, session }) => router.close(&id, session),
+                    Some(Command::Returned {
+                        id,
+                        session,
+                        edge: exit,
+                        ratio,
+                    }) => {
+                        if router.active.as_ref() == Some(&id)
+                            && router.routes.get(&id).is_some_and(|r| r.session == session)
+                        {
+                            router.cross(&state, exit, ratio);
+                            if router.active.is_none() {
+                                edge.place_at_entry_ratio(&exit.opposite(), ratio);
+                            }
                         }
                     }
                     Some(Command::Switch) => router.toggle(&state),
                 },
-                ev=async {match &mut capture {Some((rx,_,_))=>rx.recv().await,None=>std::future::pending().await}} => {
-                    if let Some(ev)=ev {
-                        let action=match &ev {InputEvent::Key{key,pressed}=>hotkeys.process_key(*key,*pressed),_=>None};
+                ev = next_input(&mut capture) => {
+                    if let Some(ev) = ev {
+                        let action = match &ev {
+                            InputEvent::Key { key, pressed } => hotkeys.process_key(*key, *pressed),
+                            _ => None,
+                        };
                         match action {
                             Some(HotkeyAction::ToggleCursorLock) => {
-                                let mut s=state.lock().unwrap();
-                                s.cursor_locked=!s.cursor_locked;
-                                if let Ok(mut cfg)=config::load() {cfg.input.cursor_locked=s.cursor_locked; let _=config::save(&cfg);}
+                                let mut s = state.lock().unwrap();
+                                s.cursor_locked = !s.cursor_locked;
+                                if let Ok(mut cfg) = config::load() {
+                                    cfg.input.cursor_locked = s.cursor_locked;
+                                    let _ = config::save(&cfg);
+                                }
                             }
                             Some(HotkeyAction::SwitchScreen) => router.toggle(&state),
-                            Some(HotkeyAction::EmergencyEscape) => router.handoff(None,Edge::Right,None),
-                            Some(HotkeyAction::DirectionalJump(direction)) => router.cross(&state,direction,None),
+                            Some(HotkeyAction::EmergencyEscape) => router.handoff(None, Edge::Right, None),
+                            Some(HotkeyAction::DirectionalJump(direction)) => {
+                                router.cross(&state, direction, None)
+                            }
                             None if router.active.is_some() => router.forward(ev),
-                            None => if let InputEvent::MouseMove{dx,dy}=ev {
-                                let s=state.lock().unwrap(); edge.set_locked(s.cursor_locked); edge.set_switch_delay(Duration::from_millis(s.edge_delay_ms.into())); drop(s);
-                                if let Some(exit)=edge.update(dx,dy) {router.cross(&state,exit,Some(edge.current_ratio(exit)));}
+                            None => {
+                                if let InputEvent::MouseMove { dx, dy } = ev {
+                                    let s = state.lock().unwrap();
+                                    edge.set_locked(s.cursor_locked);
+                                    edge.set_switch_delay(Duration::from_millis(s.edge_delay_ms.into()));
+                                    drop(s);
+                                    if let Some(exit) = edge.update(dx, dy) {
+                                        router.cross(&state, exit, Some(edge.current_ratio(exit)));
+                                    }
+                                }
                             }
                         }
-                    } else { router.handoff(None,Edge::Right,None); capture=None; }
-                }
+                    } else {
+                        router.handoff(None, Edge::Right, None);
+                        capture = None;
+                    }
+                },
             }
             if previous != router.active {
                 if let Some((_, mouse, keys)) = &capture {

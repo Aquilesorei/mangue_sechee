@@ -121,6 +121,12 @@ async fn handle_client(
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = lines.next_line().await? {
         let event = match serde_json::from_str::<GuiCommand>(&line) {
+            Ok(GuiCommand::SendFile { path }) => match send_file(path, &state, &mut writer).await {
+                Ok(event) => event,
+                Err(e) => AgentEvent::Error {
+                    message: e.to_string(),
+                },
+            },
             Ok(cmd) => handle_command(cmd, &state, &connect_tx, &broadcast_tx),
             Err(e) => AgentEvent::Error {
                 message: e.to_string(),
@@ -131,6 +137,54 @@ async fn handle_client(
         writer.write_all(resp.as_bytes()).await?;
     }
     Ok(())
+}
+
+async fn send_file(
+    path: std::path::PathBuf,
+    state: &SharedState,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+) -> anyhow::Result<AgentEvent> {
+    let (peer, id) = {
+        let s = state.lock().unwrap();
+        anyhow::ensure!(
+            s.file_transfer_enabled && s.clipboard_enabled,
+            "file sharing disabled"
+        );
+        (
+            s.connected_to.clone().context("no connected peer")?,
+            uuid::Uuid::new_v4().to_string(),
+        )
+    };
+    let (files, paths, total) = tokio::task::spawn_blocking(move || {
+        anyhow::ensure!(
+            path.is_absolute() && path.exists(),
+            "file or directory does not exist"
+        );
+        crate::file_clipboard::collect_checked(&[path])
+    })
+    .await??;
+    anyhow::ensure!(!files.is_empty(), "no transferable files");
+    let limit = manguesechee_core::config::load()?
+        .clipboard
+        .background_limit_mb;
+    anyhow::ensure!(
+        total <= u64::from(limit) * 1024 * 1024,
+        "file exceeds transfer limit"
+    );
+    let event = AgentEvent::TransferUpdate {
+        transfer_id: id.clone(),
+        peer: peer.clone(),
+        received: false,
+    };
+    let mut bytes = serde_json::to_vec(&event)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    crate::file_transfer::send_background(&peer, &id, files, paths, total, state).await?;
+    Ok(AgentEvent::TransferUpdate {
+        transfer_id: id,
+        peer,
+        received: true,
+    })
 }
 
 fn sync_peer_position(
@@ -165,6 +219,9 @@ fn handle_command(
     broadcast_tx: &tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) -> AgentEvent {
     match cmd {
+        GuiCommand::SendFile { .. } => AgentEvent::Error {
+            message: "streaming IPC required".into(),
+        },
         GuiCommand::DecidePairing { request, approve } => {
             match state.lock().unwrap().sessions.decide(&request, approve) {
                 Ok(()) => AgentEvent::Ok,

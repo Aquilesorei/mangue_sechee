@@ -93,6 +93,7 @@ impl Pending {
 
 #[derive(Debug)]
 pub struct Connection {
+    pub files_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub id: String,
     pub address: String,
     pub fingerprint: String,
@@ -291,6 +292,7 @@ pub async fn authenticate(
         sessions.live.insert(
             ticket,
             Connection {
+                files_enabled: Default::default(),
                 id: id.into(),
                 address: address.into(),
                 fingerprint,

@@ -5,6 +5,7 @@ edition = "2021"
 description = "Network transport, device discovery and connection management"
 
 [dependencies]
+tempfile = "3"
 manguesechee-core = { workspace = true }
 tokio             = { workspace = true }
 serde             = { workspace = true }

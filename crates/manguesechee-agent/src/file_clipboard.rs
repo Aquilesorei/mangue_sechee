@@ -1,24 +1,10 @@
+use anyhow::Context;
 use manguesechee_core::protocol::FileInfo;
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
 use tracing::info;
 
-/// Encode a local filesystem path to an RFC 2483 / RFC 3986 percent-encoded file URI.
-pub fn path_to_file_uri(path: &Path) -> String {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    let mut uri = String::from("file://");
-    for &b in bytes {
-        match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                uri.push(b as char);
-            }
-            _ => {
-                use std::fmt::Write;
-                let _ = write!(uri, "%{:02X}", b);
-            }
-        }
-    }
-    uri
-}
+pub use manguesechee_core::files::path_to_file_uri;
 
 /// Decode percent-encoded URI strings (e.g. `%20` -> space).
 pub fn percent_decode(s: &str) -> String {
@@ -105,80 +91,57 @@ pub fn parse_clipboard_file_uris(text: &str) -> Option<Vec<PathBuf>> {
 }
 
 /// Recursively gather file entries and total size for file transfer.
-pub fn collect_file_entries(paths: &[PathBuf]) -> (Vec<FileInfo>, Vec<PathBuf>, u64) {
-    let mut file_infos = Vec::new();
-    let mut disk_paths = Vec::new();
-    let mut total_size = 0u64;
-
-    for root in paths {
-        if root.is_file() {
-            let size = root.metadata().map(|m| m.len()).unwrap_or(0);
-            let name = root
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            file_infos.push(FileInfo {
-                filename: name,
-                size,
-                relative_path: None,
-            });
-            disk_paths.push(root.clone());
-            total_size += size;
-        } else if root.is_dir() {
-            let root_name = root
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            collect_dir_entries(
-                root,
-                &root_name,
-                &mut file_infos,
-                &mut disk_paths,
-                &mut total_size,
-            );
+pub fn collect_checked(paths: &[PathBuf]) -> anyhow::Result<(Vec<FileInfo>, Vec<PathBuf>, u64)> {
+    fn visit(
+        path: &Path,
+        relative: &Path,
+        files: &mut Vec<FileInfo>,
+        disk: &mut Vec<PathBuf>,
+        total: &mut u64,
+    ) -> anyhow::Result<()> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Ok(());
         }
-    }
-
-    (file_infos, disk_paths, total_size)
-}
-
-fn collect_dir_entries(
-    dir: &Path,
-    rel_prefix: &str,
-    infos: &mut Vec<FileInfo>,
-    paths: &mut Vec<PathBuf>,
-    total_size: &mut u64,
-) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Ok(ft) = entry.file_type() {
-                if ft.is_symlink() && path.is_dir() {
-                    continue;
-                }
-            }
-            let file_name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let rel = format!("{rel_prefix}/{file_name}");
-            if path.is_file() {
-                let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-                infos.push(FileInfo {
-                    filename: file_name,
-                    size,
-                    relative_path: Some(rel),
-                });
-                paths.push(path);
-                *total_size += size;
-            } else if path.is_dir() {
-                collect_dir_entries(&path, &rel, infos, paths, total_size);
+        anyhow::ensure!(files.len() < 8192, "too many transfer entries");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("unsupported filename")?;
+        let relative_path = relative.to_str().context("unsupported filename")?;
+        let size = if metadata.is_dir() { 0 } else { metadata.len() };
+        *total = total.checked_add(size).context("size overflow")?;
+        files.push(FileInfo {
+            is_directory: metadata.is_dir(),
+            filename: name.into(),
+            size,
+            relative_path: Some(relative_path.into()),
+        });
+        disk.push(path.to_owned());
+        if metadata.is_dir() {
+            for child in std::fs::read_dir(path)? {
+                let child = child?;
+                visit(
+                    &child.path(),
+                    &relative.join(child.file_name()),
+                    files,
+                    disk,
+                    total,
+                )?;
             }
         }
+        Ok(())
     }
+    let mut files = Vec::new();
+    let mut disk = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("missing filename"))?;
+        visit(path, Path::new(name), &mut files, &mut disk, &mut total)?;
+    }
+    Ok((files, disk, total))
 }
 
 /// Get destination directory in user cache for receiving files.
@@ -212,6 +175,17 @@ pub fn clean_old_staged_dirs() {
 }
 
 /// Set the local clipboard to point to local staged files so Nautilus/Dolphin/COSMIC paste them.
+#[cfg(test)]
+pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
+    crate::clipboard::set_text(
+        &paths
+            .iter()
+            .map(|p| path_to_file_uri(p))
+            .collect::<Vec<_>>()
+            .join("\r\n"),
+    )
+}
+#[cfg(not(test))]
 pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
     crate::clipboard::ensure_display_env();
 
@@ -238,10 +212,10 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
         {
             if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
-                let _ = stdin.write_all(uri_list.as_bytes());
+                let wrote = stdin.write_all(uri_list.as_bytes()).is_ok();
                 drop(stdin);
                 if let Ok(st) = child.wait() {
-                    if st.success() {
+                    if st.success() && wrote {
                         wayland_copied = true;
                         success = true;
                     }
@@ -266,10 +240,10 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
         {
             if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
-                let _ = stdin.write_all(uri_list.as_bytes());
+                let wrote = stdin.write_all(uri_list.as_bytes()).is_ok();
                 drop(stdin);
                 if let Ok(st) = child.wait() {
-                    if st.success() {
+                    if st.success() && wrote {
                         success = true;
                     }
                 }
@@ -293,6 +267,9 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
 }
 
 /// Show desktop notification using standard `notify-send`.
+#[cfg(test)]
+pub fn show_notification(_: &str, _: &str) {}
+#[cfg(not(test))]
 pub fn show_notification(title: &str, body: &str) {
     let _ = std::process::Command::new("notify-send")
         .args(["-a", "Manguesechee", "-i", "manguesechee", title, body])

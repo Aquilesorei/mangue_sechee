@@ -17,7 +17,7 @@ Simply glide your mouse cursor past the edge of your screen to take control of a
 ## Features
 
 - **2D Grid Topology & Edge Gliding**: Arrange screens on an arbitrary $(x, y)$ coordinate grid. Features proportional resolution normalization ($y/H$), customizable edge resistance dwell delay, and focus anti-fight protection.
-- **TLS 1.3 Encryption & Secure Pairing**: All network traffic is encrypted end-to-end via TLS 1.3 (`rustls`). New connections require one-time mutual 6-digit cryptographic PIN verification.
+- **TLS 1.3 Encryption & Secure Pairing**: Control and file connections require TLS 1.3. Compare the six-digit code on both devices and approve the pairing on each. The agents remember the approved certificates.
 - **Seamless Text & File Clipboard**: Syncs clipboard text in real-time. Supports direct file and directory drag-and-drop transfers with automatic dual-path streaming (fast-path inline for files ≤ 15MB, dedicated background channel for large files).
 - **Native Slint GUI**: Hardware-accelerated desktop interface featuring an interactive 2D monitor canvas, nudge controls, topology presets, and live journal logs.
 - **System Tray & Minimize-to-Tray**: Native FreeDesktop/KDE `StatusNotifierItem` tray icon (compatible with **COSMIC**, **KDE Plasma**, **GNOME**, and **Sway/Waybar**). Closing the window hides it to tray while keeping input forwarding active.
@@ -60,6 +60,10 @@ cargo build --release --workspace
 ```
 
 ---
+
+### Upgrading paired devices
+
+Upgrade both agents together. The first connection after upgrading asks you to pair again. Your saved screen layout stays in `config.toml`. Open the GUI on both devices to compare and approve the code. For a headless agent, run `manguesechee-cli pairings` and then `manguesechee-cli approve <request>` on each machine.
 
 ## Workspace Crates
 

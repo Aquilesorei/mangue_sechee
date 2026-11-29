@@ -198,6 +198,7 @@ pub enum Message {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
+    pub is_directory: bool,
     pub filename: String,
     pub size: u64,
     pub relative_path: Option<String>,
