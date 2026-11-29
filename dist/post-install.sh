@@ -13,7 +13,7 @@ find_target_user() {
         return
     fi
     local logged_user
-    logged_user=$(loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 {print $2; exit}')
+    logged_user=$(loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 {print $2; exit}' || true)
     if [[ -n "$logged_user" ]]; then
         echo "$logged_user"
         return
@@ -96,21 +96,8 @@ elif command -v ufw &>/dev/null; then
     fi
 fi
 
-# ── 5. Clipboard Tools (wl-clipboard / xclip) ────────────────────────────────
-
-echo "==> Ensuring clipboard & notification utilities (wl-clipboard, xclip, notify-send) are installed…"
-if command -v dnf &>/dev/null; then
-    dnf install -y wl-clipboard xclip libnotify 2>/dev/null || true
-elif command -v apt-get &>/dev/null; then
-    apt-get update -qq 2>/dev/null || true
-    apt-get install -y wl-clipboard xclip libnotify-bin 2>/dev/null || true
-elif command -v pacman &>/dev/null; then
-    pacman -S --noconfirm --needed wl-clipboard xclip libnotify 2>/dev/null || true
-elif command -v zypper &>/dev/null; then
-    zypper install -y wl-clipboard xclip libnotify-tools 2>/dev/null || true
-fi
-
-
+# Clipboard utilities are declared by the package. Package hooks run under the
+# package manager's lock and must not start another package transaction.
 
 # ── 6. User Configuration File ───────────────────────────────────────────────
 
@@ -122,15 +109,15 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" ]]; then
         # If device.name was previously empty, fix it
         if grep -qE '^\s*name\s*=\s*""' "$CFG_FILE" 2>/dev/null; then
             HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || uname -n 2>/dev/null || echo "manguesechee-device")
-            sed -i "s/^\s*name\s*=\s*\"\".*/name = \"$HOST\"/" "$CFG_FILE"
+            runuser -u "$TARGET_USER" -- sed -i "s/^\s*name\s*=\s*\"\".*/name = \"$HOST\"/" "$CFG_FILE"
             echo "    ✓ Updated empty device.name in $CFG_FILE to \"$HOST\""
         else
             echo "    ✓ Existing config preserved at $CFG_FILE"
         fi
     else
-        mkdir -p "$CFG_DIR"
+        runuser -u "$TARGET_USER" -- mkdir -p "$CFG_DIR"
         HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || uname -n 2>/dev/null || echo "manguesechee-device")
-        cat > "$CFG_FILE" << EOF
+        runuser -u "$TARGET_USER" -- tee "$CFG_FILE" >/dev/null << EOF
 [device]
 name = "$HOST"
 
@@ -150,7 +137,6 @@ enabled = true
 
 peers = []
 EOF
-        chown -R "$TARGET_USER:$TARGET_USER" "$CFG_DIR"
         echo "    ✓ Created default config at $CFG_FILE (name = \"$HOST\")"
     fi
 fi
@@ -162,10 +148,11 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_UID" ]]; then
     systemctl --user -M "${TARGET_USER}@" enable manguesechee-agent 2>/dev/null || true
     if systemctl --user -M "${TARGET_USER}@" restart manguesechee-agent 2>/dev/null; then
         echo "    ✓ manguesechee-agent service restarted"
+    elif su -l "$TARGET_USER" -c \
+          "export XDG_RUNTIME_DIR=/run/user/$TARGET_UID; systemctl --user enable manguesechee-agent && systemctl --user restart manguesechee-agent" 2>/dev/null; then
+        echo "    ✓ manguesechee-agent service restarted"
     else
-        su -l "$TARGET_USER" -c \
-          "XDG_RUNTIME_DIR=/run/user/$TARGET_UID systemctl --user restart manguesechee-agent || systemctl --user enable --now manguesechee-agent" 2>/dev/null || true
-        echo "    ✓ manguesechee-agent service active"
+        echo "    Start the service from your desktop session with: systemctl --user enable --now manguesechee-agent"
     fi
 fi
 
@@ -199,10 +186,9 @@ chmod 644 /etc/xdg/autostart/manguesechee-ui.desktop 2>/dev/null || true
 # User-level autostart entry for the active desktop user (only if not already present)
 if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" ]]; then
     USER_AUTOSTART="$TARGET_HOME/.config/autostart"
-    mkdir -p "$USER_AUTOSTART"
+    runuser -u "$TARGET_USER" -- mkdir -p "$USER_AUTOSTART"
     if [[ ! -f "$USER_AUTOSTART/manguesechee-ui.desktop" ]]; then
-        cp -f /etc/xdg/autostart/manguesechee-ui.desktop "$USER_AUTOSTART/manguesechee-ui.desktop" 2>/dev/null || true
-        chown -R "$TARGET_USER:$TARGET_USER" "$USER_AUTOSTART/manguesechee-ui.desktop" 2>/dev/null || true
+        runuser -u "$TARGET_USER" -- cp /etc/xdg/autostart/manguesechee-ui.desktop "$USER_AUTOSTART/"
         echo "    ✓ Desktop autostart configured (~/.config/autostart/manguesechee-ui.desktop)"
     else
         echo "    ✓ User autostart already exists at $USER_AUTOSTART/manguesechee-ui.desktop (preserved)"

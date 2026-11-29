@@ -1,0 +1,49 @@
+name: Kali installer
+on:
+  pull_request:
+    paths:
+      - 'dist/**'
+      - 'Cargo.lock'
+      - '.github/workflows/kali-install.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'dist/**'
+      - 'Cargo.lock'
+      - '.github/workflows/kali-install.yml'
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    container: kalilinux/kali-rolling
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare a desktop account in the test container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends sudo git ca-certificates
+          useradd --create-home kali
+      - uses: actions/checkout@v4
+      - name: Build and install from the checkout
+        env:
+          SUDO_USER: kali
+        run: |
+          chown -R kali "$GITHUB_WORKSPACE"
+          ./dist/install.sh
+          test "$(dpkg-query -W -f='${Status}' manguesechee)" = 'install ok installed'
+          test "$(dpkg-query -W -f='${Architecture}' manguesechee)" = "$(dpkg --print-architecture)"
+          manguesechee-cli --version
+          runuser -u kali -- test -w /home/kali/.config/manguesechee/config.toml
+      - name: Upgrade the same version and preserve desktop settings
+        env:
+          SUDO_USER: kali
+        run: |
+          cfg=/home/kali/.config/manguesechee/config.toml
+          runuser -u kali -- sh -c 'echo "# local desktop settings" >> "$1"' sh "$cfg"
+          sha256sum "$cfg" > /tmp/desktop-config.sha256
+          ./dist/update.sh
+          sha256sum --check /tmp/desktop-config.sha256
+          dpkg --verify manguesechee

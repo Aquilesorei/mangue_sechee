@@ -4,7 +4,7 @@
 
 # Manguesechee
 
-[![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.92%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Linux%20(Wayland%20%2F%20X11)-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green.svg)](#license)
 
@@ -38,11 +38,13 @@ Detailed documentation is available in the [`docs/`](docs/) directory:
 
 ### 1. Automated Installation (Recommended)
 
-Run the automated installer on Debian/Ubuntu/Pop!_OS or Fedora/RHEL:
+Run the automated installer on Kali Linux (Rolling), Debian, Ubuntu, Pop!_OS or Fedora/RHEL:
 
 ```sh
 sudo ./dist/install.sh
 ```
+
+On Kali Rolling, run this command from your desktop account using `sudo`. It builds a native Debian package and installs it through APT. To update an existing installation, pull the latest source and run the same command again.
 
 This compiles optimized release binaries, sets up `/dev/uinput` udev rules, adds your user to the `input` and `uinput` groups, opens firewall ports (`24800/tcp`, `5353/udp`), and registers the systemd user service.
 
