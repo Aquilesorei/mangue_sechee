@@ -1,8 +1,15 @@
-use anyhow::Context;
-use rand::Rng;
+use crate::ipc_server::SharedState;
+use anyhow::{ensure, Context};
+use manguesechee_core::ipc::PairingRequest;
+use manguesechee_core::protocol::Message;
+use manguesechee_network::{TcpTransport, Transport};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use tracing::info;
+use std::collections::HashMap;
+use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KnownPeers {
@@ -13,94 +20,386 @@ pub struct KnownPeers {
 pub struct KnownPeer {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    fingerprint: Option<String>,
+    #[serde(default)]
+    addresses: Vec<String>,
 }
 
 impl KnownPeers {
     pub fn contains(&self, id: &str) -> bool {
-        self.peers.iter().any(|p| p.id == id)
+        self.peers
+            .iter()
+            .any(|p| p.id == id && p.fingerprint.is_some())
     }
 
-    pub fn add(&mut self, id: String, name: String) {
-        if let Some(existing) = self.peers.iter_mut().find(|p| p.id == id) {
-            existing.name = name; // update in case peer was renamed (e.g. hostname changed)
-        } else {
-            self.peers.push(KnownPeer { id, name });
+    fn verified(&self, id: &str, fingerprint: &str) -> anyhow::Result<bool> {
+        for peer in &self.peers {
+            if let Some(pin) = &peer.fingerprint {
+                if peer.id == id || pin == fingerprint {
+                    ensure!(
+                        peer.id == id && pin == fingerprint,
+                        "peer identity changed; forget the previous pairing first"
+                    );
+                    return Ok(true);
+                }
+            }
         }
+        Ok(false)
     }
 }
 
 pub fn known_peers_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("manguesechee")
-        .join("known_peers.json")
+        .join("manguesechee/known_peers.json")
 }
 
+fn read_store(path: &Path) -> anyhow::Result<KnownPeers> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(KnownPeers::default()),
+        Err(e) => Err(e.into()),
+    }
+}
 pub fn load_known_peers() -> anyhow::Result<KnownPeers> {
-    let path = known_peers_path();
-    if !path.exists() {
-        return Ok(KnownPeers::default());
-    }
-    let text = std::fs::read_to_string(&path)?;
-    serde_json::from_str(&text).context("parse known_peers.json")
+    read_store(&known_peers_path())
 }
 
-pub fn save_known_peers(peers: &KnownPeers) -> anyhow::Result<()> {
-    let path = known_peers_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let text = serde_json::to_string_pretty(peers)?;
-    std::fs::write(&path, text).context("write known_peers.json")
-}
-
-/// Generate a random 6-digit verification code like "482 731".
-pub fn generate_code() -> String {
-    let n: u32 = rand::thread_rng().gen_range(0..1_000_000);
-    format!("{:03} {:03}", n / 1000, n % 1000)
-}
-
-/// Block on stdin and ask the user to accept or reject a pairing request.
-/// In daemon mode (no terminal attached), automatically accepts the request and logs it.
-pub fn prompt_accept(peer_name: &str, code: &str) -> bool {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        info!("Pairing request received from '{peer_name}' (verification code: {code}) — auto-accepted (daemon mode)");
-        return true;
-    }
-
-    println!();
-    println!("┌──────────────────────────────────────────┐");
-    println!("│         Manguesechee — Pair request       │");
-    println!("├──────────────────────────────────────────┤");
-    println!("│  Device:  {:<31}│", peer_name);
-    println!("│  Code:    {:<31}│", code);
-    println!("├──────────────────────────────────────────┤");
-    println!("│  Accept? [y/N]                            │");
-    println!("└──────────────────────────────────────────┘");
-    print!("> ");
+fn save_store(path: &Path, known: &KnownPeers) -> anyhow::Result<()> {
     use std::io::Write;
-    let _ = std::io::stdout().flush();
-
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).unwrap_or(0);
-    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+    let parent = path.parent().context("missing trust store directory")?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&serde_json::to_vec_pretty(known)?)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
-/// Show the outgoing code to the user (initiator side).
-pub fn show_outgoing_code(peer_name: &str, code: &str) {
-    info!("Pairing with '{peer_name}' — verification code: {code}");
-    use std::io::IsTerminal;
-    if std::io::stdout().is_terminal() {
-        println!();
-        println!("┌──────────────────────────────────────────┐");
-        println!("│       Manguesechee — Pairing code         │");
-        println!("├──────────────────────────────────────────┤");
-        println!("│  Pairing with: {:<26}│", peer_name);
-        println!("│  Code:         {:<26}│", code);
-        println!("├──────────────────────────────────────────┤");
-        println!("│  Confirm this code matches on the remote  │");
-        println!("│  machine before proceeding.               │");
-        println!("└──────────────────────────────────────────┘");
+#[derive(Debug)]
+pub struct Pending {
+    pub info: PairingRequest,
+    id: String,
+    address: String,
+    decision: Option<oneshot::Sender<bool>>,
+}
+
+impl Pending {
+    pub fn waiting(&self) -> bool {
+        self.decision.is_some()
+    }
+}
+
+#[derive(Debug)]
+pub struct Connection {
+    pub id: String,
+    pub address: String,
+    pub fingerprint: String,
+    socket: TcpStream,
+    children: HashMap<Uuid, TcpStream>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+        for stream in self.children.values() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Sessions {
+    pub pending: std::collections::BTreeMap<String, Pending>,
+    pub live: HashMap<[u8; 32], Connection>,
+    // Override in tests to isolate each device's trust store.
+    pub store: Option<PathBuf>,
+}
+
+impl Sessions {
+    fn path(&self) -> PathBuf {
+        self.store.clone().unwrap_or_else(known_peers_path)
+    }
+    pub fn decide(&mut self, request: &str, approve: bool) -> anyhow::Result<()> {
+        self.pending
+            .get_mut(request)
+            .and_then(|p| p.decision.take())
+            .context("pairing request expired")?
+            .send(approve)
+            .map_err(|_| anyhow::anyhow!("pairing request closed"))
+    }
+    pub fn forget(&mut self, address: &str) -> anyhow::Result<Vec<String>> {
+        let path = self.path();
+        let mut known = read_store(&path)?;
+        let ids: Vec<_> = known
+            .peers
+            .iter()
+            .filter(|p| p.id == address || p.addresses.iter().any(|a| a == address))
+            .map(|p| p.id.clone())
+            .collect();
+        known.peers.retain(|p| !ids.contains(&p.id));
+        save_store(&path, &known)?;
+        self.pending
+            .retain(|_, p| p.address != address && !ids.contains(&p.id) && p.id != address);
+        self.live
+            .retain(|_, c| c.address != address && !ids.contains(&c.id) && c.id != address);
+        Ok(ids)
+    }
+}
+
+struct PendingGuard(SharedState, String);
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().sessions.pending.remove(&self.1);
+    }
+}
+
+pub struct SessionGuard(pub SharedState, pub [u8; 32]);
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().sessions.live.remove(&self.1);
+    }
+}
+
+pub struct FileGuard(SharedState, [u8; 32], Uuid);
+impl Drop for FileGuard {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.lock().unwrap().sessions.live.get_mut(&self.1) {
+            c.children.remove(&self.2);
+        }
+    }
+}
+
+pub fn attach_file(
+    state: &SharedState,
+    ticket: [u8; 32],
+    transport: &TcpTransport,
+) -> anyhow::Result<FileGuard> {
+    let (pin, _, _) = transport.peer_binding()?;
+    let mut s = state.lock().unwrap();
+    ensure!(s.file_transfer_enabled, "file transfer disabled");
+    let conn = s
+        .sessions
+        .live
+        .get_mut(&ticket)
+        .context("control session closed")?;
+    ensure!(conn.fingerprint == pin, "file channel identity mismatch");
+    let key = Uuid::new_v4();
+    conn.children.insert(key, transport.shutdown_handle()?);
+    Ok(FileGuard(state.clone(), ticket, key))
+}
+
+pub async fn client_tls(transport: &mut TcpTransport, local_name: &str) -> anyhow::Result<()> {
+    let (certs, key) = manguesechee_network::tls::load_or_generate_identity(local_name)?;
+    let config = manguesechee_network::tls::create_client_config(certs, key)?;
+    transport
+        .upgrade_to_tls_client(config, "manguesechee.local")
+        .await
+}
+
+pub async fn authenticate(
+    transport: &mut TcpTransport,
+    id: &str,
+    name: &str,
+    address: &str,
+    state: &SharedState,
+) -> anyhow::Result<SessionGuard> {
+    let (fingerprint, code, ticket) = transport.peer_binding()?;
+    let request = Uuid::new_v4().to_string();
+    let (tx, rx) = oneshot::channel();
+    let already_verified = {
+        let s = state.lock().unwrap();
+        read_store(&s.sessions.path())?.verified(id, &fingerprint)?
+    };
+    transport
+        .send(&Message::PairingState {
+            known: already_verified,
+        })
+        .await?;
+    let Message::PairingState {
+        known: remote_verified,
+    } = tokio::time::timeout(Duration::from_secs(10), transport.receive()).await??
+    else {
+        anyhow::bail!("expected pairing state");
+    };
+    let needs_approval = !already_verified || !remote_verified;
+    {
+        let mut s = state.lock().unwrap();
+        let sessions = &mut s.sessions;
+        ensure!(sessions.pending.len() < 64, "too many pending handshakes");
+        sessions.pending.insert(
+            request.clone(),
+            Pending {
+                info: PairingRequest {
+                    request: request.clone(),
+                    code,
+                    name: name.into(),
+                },
+                id: id.into(),
+                address: address.into(),
+                decision: needs_approval.then_some(tx),
+            },
+        );
+    }
+    let guard = PendingGuard(state.clone(), request.clone());
+    if needs_approval {
+        ensure!(
+            tokio::time::timeout(Duration::from_secs(120), rx).await??,
+            "pairing rejected"
+        );
+    }
+    transport.send(&Message::SessionReady).await?;
+    ensure!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(125), transport.receive()).await??,
+            Message::SessionReady
+        ),
+        "peer has not approved this session"
+    );
+    {
+        let mut s = state.lock().unwrap();
+        let sessions = &mut s.sessions;
+        ensure!(sessions.pending.contains_key(&request), "pairing revoked");
+        let path = sessions.path();
+        let mut known = read_store(&path)?;
+        let verified = known.verified(id, &fingerprint)?;
+        ensure!(!already_verified || verified, "pairing revoked");
+        if !verified
+            || !known
+                .peers
+                .iter()
+                .any(|p| p.id == id && p.addresses.iter().any(|a| a == address))
+        {
+            let mut addresses = known
+                .peers
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.addresses.clone())
+                .unwrap_or_default();
+            if !addresses.iter().any(|a| a == address) {
+                addresses.push(address.into());
+            }
+            known.peers.retain(|p| p.id != id);
+            known.peers.push(KnownPeer {
+                id: id.into(),
+                name: name.into(),
+                fingerprint: Some(fingerprint.clone()),
+                addresses,
+            });
+            save_store(&path, &known)?;
+        }
+        sessions.live.insert(
+            ticket,
+            Connection {
+                id: id.into(),
+                address: address.into(),
+                fingerprint,
+                socket: transport.shutdown_handle()?,
+                children: HashMap::new(),
+            },
+        );
+    }
+    drop(guard);
+    Ok(SessionGuard(state.clone(), ticket))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manguesechee_network::tls;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::{TcpListener, TcpStream as AsyncTcp};
+    type Handshake = tokio::task::JoinHandle<anyhow::Result<(TcpTransport, SessionGuard)>>;
+
+    fn device(dir: &Path) -> SharedState {
+        let mut state = crate::ipc_server::AgentState::default();
+        state.sessions.store = Some(dir.join("trust.json"));
+        Arc::new(Mutex::new(state))
+    }
+    async fn connect(
+        a: &Path,
+        b: &Path,
+        left: SharedState,
+        right: SharedState,
+    ) -> anyhow::Result<(Handshake, Handshake)> {
+        let (cert, key) = tls::load_identity_in(a, "left")?;
+        let client = tls::create_client_config(cert, key)?;
+        let (cert, key) = tls::load_identity_in(b, "right")?;
+        let server = tls::create_server_config(cert, key)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let r = tokio::spawn(async move {
+            let mut t = TcpTransport::new(listener.accept().await?.0);
+            t.upgrade_to_tls_server(server).await?;
+            let guard = authenticate(&mut t, "left", "Left", "left:24800", &right).await?;
+            Ok((t, guard))
+        });
+        let l = tokio::spawn(async move {
+            let mut t = TcpTransport::new(AsyncTcp::connect(addr).await?);
+            t.upgrade_to_tls_client(client, "localhost").await?;
+            let guard = authenticate(&mut t, "right", "Right", "right:24800", &left).await?;
+            Ok((t, guard))
+        });
+        Ok((l, r))
+    }
+    async fn pending(state: &SharedState) -> PairingRequest {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(p) = state
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .pending
+                    .values()
+                    .find(|p| p.waiting())
+                {
+                    return p.info.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn pair_reconnect_revoke() -> anyhow::Result<()> {
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let left = device(a.path());
+        let right = device(b.path());
+        let (l, r) = connect(a.path(), b.path(), left.clone(), right.clone()).await?;
+        let (lp, rp) = tokio::join!(pending(&left), pending(&right));
+        assert_eq!(lp.code, rp.code);
+        assert!(!l.is_finished() && !r.is_finished());
+        left.lock().unwrap().sessions.decide(&lp.request, true)?;
+        right.lock().unwrap().sessions.decide(&rp.request, true)?;
+        drop(l.await??);
+        drop(r.await??);
+        let right = device(b.path());
+        let left = device(a.path());
+        let (l, r) = connect(a.path(), b.path(), left.clone(), right.clone()).await?;
+        let (mut transport, _lg) = l.await??;
+        let (_remote, _rg) = r.await??;
+        right.lock().unwrap().sessions.forget("left:24800")?;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), transport.receive())
+                .await?
+                .is_err()
+        );
+        let (l, r) = connect(a.path(), b.path(), left.clone(), right.clone()).await?;
+        let (lp, rp) = tokio::join!(pending(&left), pending(&right));
+        right.lock().unwrap().sessions.decide(&rp.request, false)?;
+        left.lock().unwrap().sessions.decide(&lp.request, true)?;
+        assert!(l.await?.is_err() && r.await?.is_err());
+        Ok(())
+    }
+    #[test]
+    fn legacy_records_and_key_changes_require_attention() {
+        let mut store: KnownPeers =
+            serde_json::from_str(r#"{"peers":[{"id":"p","name":"Peer"}]}"#).unwrap();
+        assert!(!store.verified("p", "cert").unwrap());
+        store.peers[0].fingerprint = Some("cert".into());
+        assert!(store.verified("p", "other").is_err());
+        assert!(store.verified("other", "cert").is_err());
     }
 }

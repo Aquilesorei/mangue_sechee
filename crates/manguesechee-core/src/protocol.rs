@@ -176,6 +176,17 @@ pub enum Message {
     },
 
     Goodbye,
+    PairingState {
+        known: bool,
+    },
+    SessionReady,
+    FileSession {
+        transfer_id: String,
+        ticket: [u8; 32],
+    },
+    FileReceived {
+        transfer_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

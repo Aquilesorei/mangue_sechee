@@ -588,41 +588,41 @@ pub fn spawn_background_sender(
             });
         }
 
-        let mut stream_ok = false;
-        match manguesechee_network::connect(&peer_addr).await {
-            Ok(mut transport) => {
-                let local_tls = ipc_state.lock().unwrap().tls_enabled;
-                let _ = transport
-                    .send(&Message::StartTls {
-                        requested: local_tls,
-                    })
-                    .await;
-                if let Ok(Message::StartTlsAck { accept: true }) = transport.receive().await {
-                    if let Ok(client_config) = manguesechee_network::tls::create_client_config() {
-                        let host = peer_addr.split(':').next().unwrap_or("manguesechee.local");
-                        let _ = transport.upgrade_to_tls_client(client_config, host).await;
-                    }
-                }
-                match run_background_stream(
-                    &mut transport,
-                    transfer_id.clone(),
-                    files,
-                    disk_paths,
-                    total_size,
-                    &ipc_state,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        stream_ok = true;
-                    }
-                    Err(e) => warn!("background file transfer failed: {e:#}"),
-                }
-                let _ = transport.close().await;
-            }
-            Err(e) => warn!("failed to connect secondary data channel to {peer_addr}: {e:#}"),
+        let result: anyhow::Result<()> = async {
+            let (ticket, name) = {
+                let state = ipc_state.lock().unwrap();
+                let (ticket, _) = state
+                    .sessions
+                    .live
+                    .iter()
+                    .find(|(_, c)| c.address == peer_addr)
+                    .context("no active control session")?;
+                (*ticket, state.local_name.clone())
+            };
+            let mut transport = manguesechee_network::connect(&peer_addr).await?;
+            crate::session::client_tls(&mut transport, &name).await?;
+            let _guard = crate::session::attach_file(&ipc_state, ticket, &transport)?;
+            transport
+                .send(&Message::FileSession {
+                    transfer_id: transfer_id.clone(),
+                    ticket,
+                })
+                .await?;
+            run_background_stream(
+                &mut transport,
+                transfer_id.clone(),
+                files,
+                disk_paths,
+                total_size,
+                &ipc_state,
+            )
+            .await
         }
-
+        .await;
+        let stream_ok = result.is_ok();
+        if let Err(e) = result {
+            warn!("background file transfer failed: {e:#}");
+        }
         let mut s = ipc_state.lock().unwrap();
         s.active_transfers.retain(|t| t.transfer_id != transfer_id);
         if stream_ok {
@@ -657,13 +657,6 @@ async fn run_background_stream(
     total_size: u64,
     ipc_state: &SharedState,
 ) -> anyhow::Result<()> {
-    // 1. Handshake as FileChannel
-    transport
-        .send(&Message::FileChannelInit {
-            transfer_id: transfer_id.clone(),
-        })
-        .await?;
-
     // 2. Offer
     transport
         .send(&Message::FileTransferOffer {

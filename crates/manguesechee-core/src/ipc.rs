@@ -25,9 +25,20 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PairingRequest {
+    pub request: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "cmd")]
 pub enum GuiCommand {
     GetStatus,
+    DecidePairing {
+        request: String,
+        approve: bool,
+    },
     Connect {
         address: String,
     },
@@ -75,6 +86,8 @@ pub enum GuiCommand {
 #[serde(tag = "type")]
 pub enum AgentEvent {
     Status {
+        #[serde(default)]
+        pending_pairings: Vec<PairingRequest>,
         local_name: String,
         #[serde(default)]
         local_display_name: String,

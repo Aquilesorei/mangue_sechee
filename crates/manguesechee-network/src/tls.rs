@@ -31,28 +31,31 @@ pub fn tls_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("manguesechee")
-        .join("tls")
-}
-
-pub fn cert_path() -> PathBuf {
-    tls_dir().join("cert.der")
-}
-
-pub fn key_path() -> PathBuf {
-    tls_dir().join("key.der")
+        .join("tls/v2")
 }
 
 /// Load existing TLS certificate and private key, or generate a fresh self-signed pair.
 pub fn load_or_generate_identity(
     local_name: &str,
 ) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    load_identity_in(&tls_dir(), local_name)
+}
+
+pub fn load_identity_in(
+    directory: &std::path::Path,
+    local_name: &str,
+) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     init_crypto();
-    let c_path = cert_path();
-    let k_path = key_path();
+    static IDENTITY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = IDENTITY_LOCK.lock().unwrap();
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let c_path = directory.join("cert.der");
+    let k_path = directory.join("key.der");
 
     if c_path.exists() && k_path.exists() {
         let cert_bytes =
             std::fs::read(&c_path).with_context(|| format!("read {}", c_path.display()))?;
+        std::fs::set_permissions(&k_path, std::fs::Permissions::from_mode(0o600))?;
         let key_bytes =
             std::fs::read(&k_path).with_context(|| format!("read {}", k_path.display()))?;
         let cert_der = CertificateDer::from(cert_bytes);
@@ -74,11 +77,17 @@ pub fn load_or_generate_identity(
     let key_der_vec = cert.key_pair.serialize_der();
 
     if let Some(parent) = c_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&c_path, &cert_der_vec)
         .with_context(|| format!("write {}", c_path.display()))?;
-    std::fs::write(&k_path, &key_der_vec).with_context(|| format!("write {}", k_path.display()))?;
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&k_path)?
+        .write_all(&key_der_vec)?;
 
     let fingerprint = cert_fingerprint(&cert_der_vec);
     info!("new TLS certificate created: fingerprint = {fingerprint}");
@@ -95,10 +104,11 @@ pub fn create_server_config(
     key: PrivateKeyDer<'static>,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
     init_crypto();
-    let server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, key)
-        .context("configure TLS server")?;
+    let server_config =
+        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_client_cert_verifier(Arc::new(LanCertVerifier))
+            .with_single_cert(cert_chain, key)
+            .context("configure TLS server")?;
     Ok(Arc::new(server_config))
 }
 
@@ -155,13 +165,52 @@ impl ServerCertVerifier for LanCertVerifier {
     }
 }
 
+// TLS proves possession of the presented key. The agent authorizes its
+// fingerprint before handing the stream to any application handler.
+impl rustls::server::danger::ClientCertVerifier for LanCertVerifier {
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[]
+    }
+    fn verify_client_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: UnixTime,
+    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+        Ok(rustls::server::danger::ClientCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        ServerCertVerifier::verify_tls12_signature(self, msg, cert, sig)
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        ServerCertVerifier::verify_tls13_signature(self, msg, cert, sig)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        ServerCertVerifier::supported_verify_schemes(self)
+    }
+}
+
 /// Build rustls client configuration for outbound connections.
-pub fn create_client_config() -> anyhow::Result<Arc<rustls::ClientConfig>> {
+pub fn create_client_config(
+    certs: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> anyhow::Result<Arc<rustls::ClientConfig>> {
     init_crypto();
-    let client_config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(LanCertVerifier))
-        .with_no_client_auth();
+    let client_config =
+        rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(LanCertVerifier))
+            .with_client_auth_cert(certs, key)?;
     Ok(Arc::new(client_config))
 }
 
@@ -177,8 +226,8 @@ mod tests {
         let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let certs = vec![identity.cert.der().clone()];
         let key = PrivateKeyDer::try_from(identity.key_pair.serialize_der()).unwrap();
-        let server_config = create_server_config(certs, key)?;
-        let client_config = create_client_config()?;
+        let server_config = create_server_config(certs.clone(), key.clone_key())?;
+        let client_config = create_client_config(certs, key)?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;

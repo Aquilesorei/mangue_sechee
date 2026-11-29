@@ -73,7 +73,7 @@ impl Default for NetworkConfig {
         Self {
             discovery: true,
             port: 24800,
-            tls: false,
+            tls: true,
         }
     }
 }

@@ -43,6 +43,15 @@ enum Commands {
         target: String,
     },
 
+    /// List requests with their verification codes
+    Pairings,
+    /// Approve after comparing the code on both devices
+    Approve { request: String },
+    /// Reject a pending request
+    Reject { request: String },
+    /// Revoke a peer and close its active sessions
+    Forget { address: String },
+
     /// Disconnect from the currently connected peer
     Disconnect,
 
@@ -176,6 +185,25 @@ fn main() -> Result<()> {
             cmd_connect(&target)?;
         }
 
+        Commands::Pairings => {
+            if let AgentEvent::Status {
+                pending_pairings, ..
+            } = query_status()?
+            {
+                for p in pending_pairings {
+                    println!("{}  {}  {}", p.request, p.code, p.name);
+                }
+            }
+        }
+        Commands::Approve { request } => apply_command(GuiCommand::DecidePairing {
+            request,
+            approve: true,
+        })?,
+        Commands::Reject { request } => apply_command(GuiCommand::DecidePairing {
+            request,
+            approve: false,
+        })?,
+        Commands::Forget { address } => apply_command(GuiCommand::ForgetPeer { address })?,
         Commands::Disconnect => {
             cmd_disconnect()?;
         }
@@ -259,6 +287,14 @@ fn send_command(cmd: &GuiCommand) -> Result<AgentEvent> {
     let event: AgentEvent = serde_json::from_str(&line)
         .with_context(|| format!("Failed to parse response: '{line}'"))?;
     Ok(event)
+}
+
+fn apply_command(cmd: GuiCommand) -> Result<()> {
+    match send_command(&cmd)? {
+        AgentEvent::Ok => Ok(()),
+        AgentEvent::Error { message } => bail!("{message}"),
+        _ => bail!("unexpected agent response"),
+    }
 }
 
 fn query_status() -> Result<AgentEvent> {

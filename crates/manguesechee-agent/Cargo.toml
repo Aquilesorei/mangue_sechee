@@ -23,3 +23,5 @@ serde_json         = { workspace = true }
 dirs               = { workspace = true }
 arboard = { workspace = true }
 libc    = { workspace = true }
+
+tempfile = "3"

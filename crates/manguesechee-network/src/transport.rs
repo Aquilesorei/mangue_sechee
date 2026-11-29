@@ -114,6 +114,42 @@ impl TcpTransport {
         }
     }
 
+    pub fn peer_binding(&self) -> anyhow::Result<(String, String, [u8; 32])> {
+        macro_rules! binding {
+            ($tls:expr) => {{
+                let conn = $tls.get_ref().1;
+                let cert = conn
+                    .peer_certificates()
+                    .and_then(|chain| chain.first())
+                    .context("peer certificate required")?;
+                let bytes =
+                    conn.export_keying_material([0u8; 4], b"manguesechee pairing v1", None)?;
+                let ticket =
+                    conn.export_keying_material([0u8; 32], b"manguesechee file session v1", None)?;
+                Ok((
+                    crate::tls::cert_fingerprint(cert.as_ref()),
+                    format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000),
+                    ticket,
+                ))
+            }};
+        }
+        match self.stream.as_ref() {
+            Some(ConnectionStream::TlsServer(tls)) => binding!(tls),
+            Some(ConnectionStream::TlsClient(tls)) => binding!(tls),
+            _ => anyhow::bail!("authenticated TLS required"),
+        }
+    }
+
+    pub fn shutdown_handle(&self) -> anyhow::Result<std::net::TcpStream> {
+        use std::os::fd::AsFd;
+        let tcp = match self.stream.as_ref().context("closed transport")? {
+            ConnectionStream::TlsServer(tls) => tls.get_ref().0,
+            ConnectionStream::TlsClient(tls) => tls.get_ref().0,
+            ConnectionStream::Plain(tcp) => tcp,
+        };
+        Ok(tcp.as_fd().try_clone_to_owned()?.into())
+    }
+
     pub fn is_tls(&self) -> bool {
         matches!(
             self.stream,

@@ -159,6 +159,12 @@ fn setup_modals(window: &MainWindow) {
     let w = window.as_weak();
     window.on_close_modal(move || {
         if let Some(w) = w.upgrade() {
+            if w.get_active_modal() == 3 {
+                send_ipc(ipc::GuiCommand::DecidePairing {
+                    request: w.get_modal_target_addr().to_string(),
+                    approve: false,
+                });
+            }
             w.set_active_modal(0);
             w.set_modal_target_addr("".into());
         }
@@ -212,6 +218,14 @@ fn setup_modals(window: &MainWindow) {
     window.on_modal_confirm_submitted(move || {
         let Some(w) = w.upgrade() else { return };
         let addr_str = w.get_modal_target_addr().to_string();
+        if w.get_active_modal() == 3 {
+            send_ipc(ipc::GuiCommand::DecidePairing {
+                request: addr_str,
+                approve: true,
+            });
+            w.set_active_modal(0);
+            return;
+        }
         w.set_active_modal(0);
         w.set_modal_target_addr("".into());
 
@@ -962,7 +976,7 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                 return;
             }
 
-            let service_running = is_service_active();
+            let service_running = agent_alive() || is_service_active();
             w.set_is_service_running(service_running);
 
             if !service_running {
@@ -992,9 +1006,25 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                 topology_configured,
                 active_transfers,
                 transfer_history,
+                pending_pairings,
                 ..
             }) = poll_status()
             {
+                if w.get_active_modal() == 3
+                    && !pending_pairings
+                        .iter()
+                        .any(|p| p.request == w.get_modal_target_addr().as_str())
+                {
+                    w.set_active_modal(0);
+                }
+                if w.get_active_modal() == 0 {
+                    if let Some(p) = pending_pairings.first() {
+                        w.set_modal_title(p.name.clone().into());
+                        w.set_modal_pin_code(p.code.clone().into());
+                        w.set_modal_target_addr(p.request.clone().into());
+                        w.set_active_modal(3);
+                    }
+                }
                 let status_str = match &connected_to {
                     Some(p) => {
                         let peer_disp = peers
@@ -1143,7 +1173,7 @@ fn populate_settings_from_config(w: &MainWindow, cfg: &config::Config) {
     w.set_setting_discovery(cfg.network.discovery);
     w.set_setting_clipboard(cfg.clipboard.enabled);
     w.set_setting_file_transfer(cfg.clipboard.files_enabled);
-    w.set_setting_tls(cfg.network.tls);
+    w.set_setting_tls(true);
     w.set_setting_autostart(is_autostart_enabled());
     w.set_setting_width(cfg.screen.width.to_string().into());
     w.set_setting_height(cfg.screen.height.to_string().into());

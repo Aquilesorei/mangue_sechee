@@ -79,8 +79,10 @@ async fn main() -> anyhow::Result<()> {
             local_display_name: identity.display_name.clone(),
             discovery: cfg.network.discovery,
             file_transfer_enabled: cfg.clipboard.files_enabled,
-            tls_enabled: cfg.network.tls,
+            tls_enabled: true,
             peers: initial_peers,
+            cursor_locked: cfg.input.cursor_locked,
+            edge_delay_ms: cfg.input.switch_delay_ms,
             ..Default::default()
         }));
 
