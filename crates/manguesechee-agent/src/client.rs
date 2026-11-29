@@ -328,7 +328,6 @@ fn spawn_inbound_receiver(
     peer_files_recv: Arc<AtomicBool>,
     grab_mouse_cleanup: tokio::sync::watch::Sender<bool>,
     grab_keyboard_cleanup: tokio::sync::watch::Sender<bool>,
-    clipboard_enabled: bool,
 ) -> mpsc::Receiver<InboundSignal> {
     let (inbound_tx, inbound_rx) = mpsc::channel::<InboundSignal>(32);
     let state_for_recv = Arc::clone(&ipc_state);
@@ -411,7 +410,7 @@ fn spawn_inbound_receiver(
                 }
                 Ok(Message::ClipboardSync { text }) => {
                     info!("← ClipboardSync from server ({} bytes)", text.len());
-                    if clipboard_enabled {
+                    if state_for_recv.lock().unwrap().clipboard_enabled {
                         if let Err(e) = clipboard::set_text(&text) {
                             warn!("failed to set local clipboard: {e}");
                         }
@@ -537,7 +536,7 @@ async fn sync_clipboard_on_entry(
     peer_files_enabled: &Arc<AtomicBool>,
     addr: &str,
 ) {
-    if let Some(text) = clipboard::get_text() {
+    if let Some(text) = clipboard::read_if_enabled(ipc_state, clipboard::get_text) {
         if !text.is_empty() && !clipboard::is_already_synced(&text) {
             clipboard::mark_synced(&text);
             let local_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
@@ -602,7 +601,6 @@ struct ClientLoopContext<'a> {
     deadzone_px: u32,
     delay_ms: u32,
     velocity_threshold: u32,
-    clipboard_enabled: bool,
 }
 
 async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()> {
@@ -657,9 +655,10 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                     }
                     if *pressed && *key == KeyCode::KEY_C && hotkey_matcher.ctrl_held() {
                         let tx = ctx.clip_tx_for_keys.clone();
+                        let settings = ctx.ipc_state.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(150)).await;
-                            if let Some(text) = crate::clipboard::get_text() {
+                            if let Some(text) = clipboard::read_if_enabled(&settings, clipboard::get_text) {
                                 if !text.is_empty() && !crate::clipboard::is_already_synced(&text) {
                                     crate::clipboard::mark_synced(&text);
                                     let _ = tx.send(Message::ClipboardSync { text }).await;
@@ -722,7 +721,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                                             hotkey_matcher.reset_modifiers();
                                             edge.place_at_center();
                                             edge.arm_cooldown(Duration::from_millis(300));
-                                            if ctx.clipboard_enabled {
+                                            if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                                                 sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
                                             }
                                         }
@@ -752,7 +751,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                                             hotkey_matcher.reset_modifiers();
                                             edge.place_at_center();
                                             edge.arm_cooldown(Duration::from_millis(300));
-                                            if ctx.clipboard_enabled {
+                                            if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                                                 sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
                                             }
                                         }
@@ -797,7 +796,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                                         edge.place_at_center();
                                         edge.arm_cooldown(Duration::from_millis(300));
 
-                                        if ctx.clipboard_enabled {
+                                        if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                                             sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
                                         }
                                     }
@@ -867,7 +866,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                                     ctx.ipc_state.lock().unwrap().is_forwarding = true;
                                     hotkey_matcher.reset_modifiers();
 
-                                    if ctx.clipboard_enabled {
+                                    if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                                         sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
                                     }
                                 } else {
@@ -929,6 +928,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
             Some(clip_msg) = ctx.clip_msg_rx.recv() => {
                 match clip_msg {
                     Message::ClipboardSync { text } => {
+                        if !ctx.ipc_state.lock().unwrap().clipboard_enabled { continue; }
                         let local_allowed = ctx.ipc_state.lock().unwrap().file_transfer_enabled;
                         let peer_allowed = ctx.peer_files_enabled.load(Ordering::SeqCst);
                         let files_allowed = local_allowed && peer_allowed;
@@ -1028,7 +1028,7 @@ async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()>
                         ctx.ipc_state.lock().unwrap().is_forwarding = true;
                         edge.place_at_center();
                         edge.arm_cooldown(Duration::from_millis(300));
-                        if ctx.clipboard_enabled {
+                        if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                             sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
                         }
                     }
@@ -1147,13 +1147,7 @@ pub async fn connect_to(
 
     let (clip_msg_tx, mut clip_msg_rx) = mpsc::channel::<Message>(16);
     let clip_tx_for_keys = clip_msg_tx.clone();
-    let clipboard_enabled = manguesechee_core::config::load()
-        .map(|c| c.clipboard.enabled)
-        .unwrap_or(true);
-    if clipboard_enabled {
-        clipboard::spawn_watcher(clip_msg_tx);
-    }
-
+    clipboard::spawn_watcher(clip_msg_tx, ipc_state.clone());
     let mut inbound_rx = spawn_inbound_receiver(
         clip_tx_for_keys.clone(),
         receiver,
@@ -1163,7 +1157,6 @@ pub async fn connect_to(
         Arc::clone(&peer_files_enabled),
         grab_mouse_tx.clone(),
         grab_keyboard_tx.clone(),
-        clipboard_enabled,
     );
 
     let _grab_guard = GrabGuard {
@@ -1191,7 +1184,6 @@ pub async fn connect_to(
         deadzone_px,
         delay_ms,
         velocity_threshold,
-        clipboard_enabled,
     };
 
     run_client_event_loop(loop_ctx).await?;

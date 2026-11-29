@@ -245,6 +245,7 @@ fn spawn_outbound_sender(
                 Some(msg) = out_rx.recv() => {
                     match msg {
                         Message::ClipboardSync { text } => {
+                            if !ipc_state.lock().unwrap().clipboard_enabled { continue; }
                             let local_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
                             let peer_allowed = peer_files_enabled.load(Ordering::SeqCst);
                             let files_allowed = local_allowed && peer_allowed;
@@ -309,7 +310,6 @@ struct ServerLoopContext<'a> {
     peer_ip: &'a str,
     peer_name: &'a str,
     peer_id: &'a str,
-    clipboard_enabled: bool,
 }
 
 fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyhow::Result<bool> {
@@ -342,7 +342,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
                     let ratio = ctx.edge.current_ratio(exit);
                     info!("cursor left via {exit:?} (ratio={ratio:.2}) — ReturnControl");
                     ctx.devices.release_all();
-                    if ctx.clipboard_enabled {
+                    if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                         if let Some(text) = clipboard::get_text() {
                             if !text.is_empty() && !clipboard::is_already_synced(&text) {
                                 clipboard::mark_synced(&text);
@@ -431,7 +431,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
         }
         Message::ClipboardSync { text } => {
             info!("← ClipboardSync ({} bytes)", text.len());
-            if ctx.clipboard_enabled {
+            if ctx.ipc_state.lock().unwrap().clipboard_enabled {
                 if let Err(e) = clipboard::set_text(&text) {
                     warn!("clipboard set failed: {e}");
                 }
@@ -607,13 +607,7 @@ async fn handle(
     });
     let peer_files_enabled = Arc::new(AtomicBool::new(true));
 
-    let clipboard_enabled = manguesechee_core::config::load()
-        .map(|c| c.clipboard.enabled)
-        .unwrap_or(true);
-    if clipboard_enabled {
-        clipboard::spawn_watcher(out_tx.clone());
-    }
-
+    clipboard::spawn_watcher(out_tx.clone(), ipc_state.clone());
     let broadcast_rx = broadcast_tx.subscribe();
     let (acks, ack_rx) = tokio::sync::mpsc::channel(1);
     let outbound = spawn_outbound_sender(
@@ -644,7 +638,6 @@ async fn handle(
         peer_ip: &peer_ip,
         peer_name: &peer.name,
         peer_id: &peer.id,
-        clipboard_enabled,
     };
 
     let result = run_server_event_loop(receiver, initial_msg, loop_ctx).await;

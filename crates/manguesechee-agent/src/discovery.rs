@@ -6,43 +6,50 @@ use tracing::{info, warn};
 pub async fn run(
     name: String,
     id: String,
-    display_name: String,
+    _display_name: String,
     port: u16,
     state: SharedState,
     broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
 ) {
-    match Discovery::new(&name, &id, &display_name, port) {
-        Err(e) => warn!("mDNS discovery unavailable: {e}"),
-        Ok(disc) => {
-            info!("mDNS discovery active (advertising display name '{display_name}')");
-            loop {
-                let discovered = disc.poll();
-                if !discovered.is_empty() {
-                    let mut s = state.lock().unwrap();
+    let mut enabled = state.lock().unwrap().discovery_changes.subscribe();
+    loop {
+        if !*enabled.borrow_and_update() {
+            if enabled.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let display = state.lock().unwrap().local_display_name.clone();
+        let disc = match Discovery::new(&name, &id, &display, port) {
+            Ok(disc) => disc,
+            Err(e) => {
+                warn!("mDNS unavailable: {e}");
+                tokio::select! { _ = enabled.changed() => {}, _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {} }
+                continue;
+            }
+        };
+        loop {
+            let discovered = disc.poll();
+            if !discovered.is_empty() {
+                let mut s = state.lock().unwrap();
 
-                    for peer in discovered {
-                        // Don't add ourselves if we discover our own announcement
-                        if peer.id == id || peer.name == name {
-                            continue;
-                        }
-                        info!(
-                            "discovered peer: name={} display={} id={} addr={}",
-                            peer.name, peer.display_name, peer.id, peer.address
-                        );
-
-                        resolve_name_collision(
-                            &peer,
-                            &name,
-                            &id,
-                            port,
-                            &mut s,
-                            &disc,
-                            &broadcast_tx,
-                        );
-                        register_or_update_discovered_peer(&peer, &mut s);
+                for peer in discovered {
+                    // Don't add ourselves if we discover our own announcement
+                    if peer.id == id || peer.name == name {
+                        continue;
                     }
+                    info!(
+                        "discovered peer: name={} display={} id={} addr={}",
+                        peer.name, peer.display_name, peer.id, peer.address
+                    );
+
+                    resolve_name_collision(&peer, &name, &id, port, &mut s, &disc, &broadcast_tx);
+                    register_or_update_discovered_peer(&peer, &mut s);
                 }
-                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+            }
+            tokio::select! {
+                changed = enabled.changed() => { if changed.is_err() { return; } break; }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
             }
         }
     }

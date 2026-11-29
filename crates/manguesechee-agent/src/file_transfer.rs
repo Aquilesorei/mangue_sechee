@@ -231,6 +231,10 @@ impl FileReceiver {
         background: bool,
         state: &SharedState,
     ) -> anyhow::Result<()> {
+        ensure!(
+            state.lock().unwrap().clipboard_enabled,
+            "clipboard disabled"
+        );
         let limits = manguesechee_core::config::load()?.clipboard;
         let limit = if background {
             limits.background_limit_mb
@@ -281,6 +285,10 @@ impl FileReceiver {
         );
         let name = receiver.name.clone();
         let total = receiver.total;
+        ensure!(
+            state.lock().unwrap().clipboard_enabled,
+            "clipboard disabled"
+        );
         receiver.finish(file_clipboard::set_file_clipboard)?;
         progress.completed(name.clone(), total, true);
         file_clipboard::clean_old_staged_dirs();

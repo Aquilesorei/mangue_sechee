@@ -43,6 +43,9 @@ pub enum GuiCommand {
         address: String,
     },
     Disconnect,
+    SetClipboard {
+        enabled: bool,
+    },
     SetDiscovery {
         enabled: bool,
     },
