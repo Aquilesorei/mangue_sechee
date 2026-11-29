@@ -22,6 +22,59 @@ pub struct Config {
     pub theme: String,
 }
 
+impl Config {
+    pub fn update_primary_peer(&mut self, address: &str, position: &str) {
+        if address.is_empty() {
+            return;
+        }
+        if self.peers.is_empty() {
+            self.peers.push(PeerConfig::new(
+                "primary-peer",
+                Some(address.to_owned()),
+                position,
+            ));
+            return;
+        }
+        let index = self
+            .peers
+            .iter()
+            .position(|p| p.address.as_deref() == Some(address))
+            .unwrap_or(0);
+        let peer = &mut self.peers[index];
+        peer.address = Some(address.to_owned());
+        if peer.position != position {
+            peer.position = position.into();
+            let (x, y) = crate::protocol::Edge::from_str(position).delta();
+            peer.grid_x = Some(x);
+            peer.grid_y = Some(y);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_settings_preserve_peer_grid_and_identity() {
+        let mut cfg = Config::default();
+        cfg.peers = vec![
+            PeerConfig::with_coords("b", Some("host-b".into()), 1, 1),
+            PeerConfig::with_coords("c", Some("host-c".into()), 2, 1),
+        ];
+        cfg.update_primary_peer("host-b", "right");
+        let saved: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(saved.peers.len(), 2);
+        assert_eq!(
+            (&saved.peers[0].id, saved.peers[0].coordinates()),
+            (&"b".into(), (1, 1))
+        );
+        assert_eq!(
+            (&saved.peers[1].id, saved.peers[1].coordinates()),
+            (&"c".into(), (2, 1))
+        );
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {

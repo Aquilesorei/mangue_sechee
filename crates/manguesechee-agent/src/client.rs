@@ -1,27 +1,18 @@
-use manguesechee_core::events::{InputEvent, KeyCode};
+use manguesechee_core::events::InputEvent;
 use manguesechee_core::protocol::{Edge, Message};
-use manguesechee_core::topology::GridTopology;
-use manguesechee_input::{
-    find_all_keyboards, find_all_mice, HotkeyAction, HotkeyMatcher, KeyboardCapture, MouseCapture,
-};
-use manguesechee_network::transport::{TcpReceiver, TcpSender};
+
+use manguesechee_input::{KeyboardCapture, MouseCapture};
+use manguesechee_network::transport::TcpReceiver;
 use manguesechee_network::{connect, TcpTransport, Transport};
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::clipboard;
-use crate::edge::EdgeDetector;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[derive(Debug, PartialEq)]
-enum ControllerState {
-    Local,
-    Forwarding,
-}
 
 #[derive(Debug)]
 enum InboundSignal {
@@ -39,29 +30,19 @@ impl Drop for PeerConnectedGuard {
     fn drop(&mut self) {
         let mut s = self.ipc_state.lock().unwrap();
         for p in &mut s.peers {
-            if p.address == self.addr || self.addr.contains(&p.address) {
+            if p.address == self.addr {
                 p.connected = false;
             }
         }
         if s.connected_to.as_deref() == Some(&self.addr) {
-            s.connected_to = None;
+            s.connected_to = s
+                .peers
+                .iter()
+                .find(|p| p.connected)
+                .map(|p| p.address.clone());
             s.topology_configured = false;
             s.tls_active = false;
         }
-    }
-}
-
-struct GrabGuard {
-    grab_mouse_tx: tokio::sync::watch::Sender<bool>,
-    grab_keyboard_tx: tokio::sync::watch::Sender<bool>,
-    ipc_state: Arc<std::sync::Mutex<crate::ipc_server::AgentState>>,
-}
-
-impl Drop for GrabGuard {
-    fn drop(&mut self) {
-        let _ = self.grab_mouse_tx.send(false);
-        let _ = self.grab_keyboard_tx.send(false);
-        self.ipc_state.lock().unwrap().is_forwarding = false;
     }
 }
 
@@ -77,9 +58,11 @@ async fn exchange_identity(
     local_name: &str,
     local_id: &str,
     local_display_name: &str,
+    local_port: u16,
 ) -> anyhow::Result<PeerIdentity> {
     transport
-        .send(&Message::Identity {
+        .send(&Message::ControlIdentity {
+            port: local_port,
             name: local_name.to_string(),
             id: local_id.to_string(),
             display_name: Some(local_display_name.to_string()),
@@ -87,10 +70,11 @@ async fn exchange_identity(
         .await?;
 
     match transport.receive().await? {
-        Message::Identity {
+        Message::ControlIdentity {
             name,
             id,
             display_name,
+            ..
         } => {
             let disp = manguesechee_core::names::clean_display_name(
                 display_name.as_deref().unwrap_or(""),
@@ -114,14 +98,9 @@ fn register_peer_in_ipc_and_config(
 ) {
     let existing_pos = {
         let mut s = ipc_state.lock().unwrap();
-        s.connected_to = Some(addr.to_string());
+        s.connected_to.get_or_insert_with(|| addr.to_owned());
         s.last_error = None;
-        if let Some(p) = s.peers.iter_mut().find(|p| {
-            p.address == addr
-                || addr.contains(&p.address)
-                || p.address.contains(addr)
-                || p.name == peer.name
-        }) {
+        if let Some(p) = s.peers.iter_mut().find(|p| p.address == addr) {
             p.connected = true;
             p.paired = true;
             if !manguesechee_core::names::is_raw_uuid(&peer.display_name) {
@@ -137,13 +116,7 @@ fn register_peer_in_ipc_and_config(
                 .and_then(|cfg| {
                     cfg.peers
                         .iter()
-                        .find(|p| {
-                            p.address.as_deref().unwrap_or("").contains(addr)
-                                || p.address
-                                    .as_deref()
-                                    .is_some_and(|a| !a.is_empty() && addr.contains(a))
-                                || p.id == peer.id
-                        })
+                        .find(|p| p.address.as_deref() == Some(addr) || p.id == peer.id)
                         .map(|p| {
                             let (x, y) = p.coordinates();
                             (p.position.clone(), x, y)
@@ -166,12 +139,7 @@ fn register_peer_in_ipc_and_config(
     };
 
     if let Ok(mut cfg) = manguesechee_core::config::load() {
-        if !cfg.peers.iter().any(|p| {
-            p.address.as_deref().unwrap_or("").contains(addr)
-                || p.address
-                    .as_deref()
-                    .is_some_and(|a| !a.is_empty() && addr.contains(a))
-        }) {
+        if !cfg.peers.iter().any(|p| p.address.as_deref() == Some(addr)) {
             cfg.peers.push(
                 manguesechee_core::config::PeerConfig::new(
                     peer.id.clone(),
@@ -185,48 +153,7 @@ fn register_peer_in_ipc_and_config(
     }
 }
 
-async fn setup_capture_devices(
-    mouse_path: Option<&PathBuf>,
-    keyboard_path: Option<&PathBuf>,
-    sender: &mut TcpSender,
-) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let mouse_paths: Vec<PathBuf> = if let Some(p) = mouse_path {
-        vec![p.clone()]
-    } else {
-        find_all_mice()
-    };
-
-    let keyboard_paths: Vec<PathBuf> = if let Some(p) = keyboard_path {
-        vec![p.clone()]
-    } else {
-        find_all_keyboards()
-    };
-
-    if mouse_paths.is_empty() {
-        warn!("no mouse devices detected in /dev/input");
-    }
-    if keyboard_paths.is_empty() {
-        warn!("no keyboard devices detected in /dev/input");
-    }
-
-    let mut pressed = Vec::new();
-    for p in &keyboard_paths {
-        if let Ok(keys) = KeyboardCapture::snapshot_pressed(p) {
-            pressed.extend(keys);
-        }
-    }
-    pressed.sort();
-    pressed.dedup();
-    sender
-        .send(&Message::InputEvent(InputEvent::KeySync {
-            pressed_keys: pressed,
-        }))
-        .await?;
-
-    Ok((mouse_paths, keyboard_paths))
-}
-
-fn spawn_capture_workers(
+pub fn spawn_capture_workers(
     mouse_paths: Vec<PathBuf>,
     keyboard_paths: Vec<PathBuf>,
 ) -> (
@@ -326,8 +253,6 @@ fn spawn_inbound_receiver(
     addr: String,
     ipc_state: crate::ipc_server::SharedState,
     peer_files_recv: Arc<AtomicBool>,
-    grab_mouse_cleanup: tokio::sync::watch::Sender<bool>,
-    grab_keyboard_cleanup: tokio::sync::watch::Sender<bool>,
 ) -> mpsc::Receiver<InboundSignal> {
     let (inbound_tx, inbound_rx) = mpsc::channel::<InboundSignal>(32);
     let state_for_recv = Arc::clone(&ipc_state);
@@ -416,7 +341,7 @@ fn spawn_inbound_receiver(
                         }
                     }
                 }
-                Ok(Message::TopologySync { position }) => {
+                Ok(Message::TopologySync { position, .. }) => {
                     let opp = manguesechee_core::protocol::opposite_position(&position).to_string();
                     info!("client: received TopologySync: remote set position to {position} -> setting local peer to {opp}");
                     {
@@ -424,11 +349,7 @@ fn spawn_inbound_receiver(
                         s.topology_configured = true;
                         let single_peer = s.peers.len() == 1;
                         for p in &mut s.peers {
-                            if single_peer
-                                || p.address == peer_addr_str
-                                || peer_addr_str.contains(&p.address)
-                                || p.address.contains(&peer_addr_str)
-                            {
+                            if single_peer || p.address == peer_addr_str {
                                 p.position = opp.clone();
                             }
                         }
@@ -453,11 +374,7 @@ fn spawn_inbound_receiver(
                     {
                         let mut s = state_for_recv.lock().unwrap();
                         for p in &mut s.peers {
-                            if p.address == peer_addr_str
-                                || peer_addr_str.contains(&p.address)
-                                || p.address.contains(&peer_addr_str)
-                                || p.name == name
-                            {
+                            if p.address == peer_addr_str || p.name == name {
                                 p.display_name = display_name.clone();
                             }
                         }
@@ -497,8 +414,6 @@ fn spawn_inbound_receiver(
             }
         }
 
-        let _ = grab_mouse_cleanup.send(false);
-        let _ = grab_keyboard_cleanup.send(false);
         let _ = inbound_tx
             .send(InboundSignal::Disconnected("receiver task finished".into()))
             .await;
@@ -507,612 +422,27 @@ fn spawn_inbound_receiver(
     inbound_rx
 }
 
-fn resolve_target_edge(
-    ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>,
-    addr: &str,
-) -> Edge {
-    let s = ipc_state.lock().unwrap();
-    let single_peer = s.peers.len() == 1;
-    s.peers
-        .iter()
-        .find(|p| {
-            single_peer
-                || p.address == addr
-                || addr.contains(&p.address)
-                || p.address.contains(addr)
-        })
-        .map(|p| match p.position.to_lowercase().as_str() {
-            "left" => Edge::Left,
-            "above" | "top" => Edge::Top,
-            "below" | "bottom" => Edge::Bottom,
-            _ => Edge::Right,
-        })
-        .unwrap_or(Edge::Right)
-}
-
-async fn sync_clipboard_on_entry(
-    sender: &mut TcpSender,
-    ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>,
-    peer_files_enabled: &Arc<AtomicBool>,
-    addr: &str,
-) {
-    if let Some(text) = clipboard::read_if_enabled(ipc_state, clipboard::get_text) {
-        if !text.is_empty() && !clipboard::is_already_synced(&text) {
-            clipboard::mark_synced(&text);
-            let local_allowed = ipc_state.lock().unwrap().file_transfer_enabled;
-            let peer_allowed = peer_files_enabled.load(Ordering::SeqCst);
-            let files_allowed = local_allowed && peer_allowed;
-            if !peer_allowed && crate::file_clipboard::parse_clipboard_file_uris(&text).is_some() {
-                info!("→ skipping file transfer on screen entry: peer has file transfer disabled");
-            }
-            if files_allowed {
-                if let Some(paths) = crate::file_clipboard::parse_clipboard_file_uris(&text) {
-                    let (files, disk_paths, total_size) =
-                        crate::file_clipboard::collect_file_entries(&paths);
-                    let cfg_clip = manguesechee_core::config::load()
-                        .map(|c| c.clipboard)
-                        .unwrap_or_default();
-                    let bg_limit = (cfg_clip.background_limit_mb as u64) * 1024 * 1024;
-
-                    if total_size <= bg_limit {
-                        crate::file_transfer::spawn_background_sender(
-                            addr.to_string(),
-                            files,
-                            disk_paths,
-                            total_size,
-                            Arc::clone(ipc_state),
-                        );
-                    } else {
-                        let size_str = crate::file_clipboard::format_bytes(total_size);
-                        let limit_str = crate::file_clipboard::format_bytes(bg_limit);
-                        warn!("transfer size {size_str} exceeds limit {limit_str} — falling back to plain text path");
-                        crate::file_clipboard::show_notification(
-                            "Manguesechee",
-                            &format!("⚠️ Transfert ignoré : {size_str} dépasse la limite autorisée ({limit_str})"),
-                        );
-                        let _ = sender.send(&Message::ClipboardSync { text }).await;
-                    }
-                } else {
-                    info!("→ syncing clipboard on screen entry ({} bytes)", text.len());
-                    let _ = sender.send(&Message::ClipboardSync { text }).await;
-                }
-            } else if crate::file_clipboard::parse_clipboard_file_uris(&text).is_none() {
-                info!("→ syncing clipboard on screen entry ({} bytes)", text.len());
-                let _ = sender.send(&Message::ClipboardSync { text }).await;
-            }
-        }
-    }
-}
-
-struct ClientLoopContext<'a> {
-    addr: &'a str,
-    sender: &'a mut TcpSender,
-    ev_rx: &'a mut mpsc::Receiver<InputEvent>,
-    inbound_rx: &'a mut mpsc::Receiver<InboundSignal>,
-    clip_msg_rx: &'a mut mpsc::Receiver<Message>,
-    clip_tx_for_keys: &'a mpsc::Sender<Message>,
-    broadcast_rx: &'a mut tokio::sync::broadcast::Receiver<Message>,
-    grab_mouse_tx: &'a tokio::sync::watch::Sender<bool>,
-    grab_keyboard_tx: &'a tokio::sync::watch::Sender<bool>,
-    ipc_state: &'a Arc<std::sync::Mutex<crate::ipc_server::AgentState>>,
-    peer_files_enabled: &'a Arc<AtomicBool>,
-    screen_width: u32,
-    screen_height: u32,
-    deadzone_px: u32,
-    delay_ms: u32,
-    velocity_threshold: u32,
-}
-
-async fn run_client_event_loop(ctx: ClientLoopContext<'_>) -> anyhow::Result<()> {
-    let mut state = ControllerState::Local;
-    let mut active_coord: (i32, i32) = (0, 0);
-    let initial_locked = ctx.ipc_state.lock().unwrap().cursor_locked;
-    let mut edge = EdgeDetector::new(ctx.screen_width, ctx.screen_height).with_settings(
-        ctx.deadzone_px,
-        ctx.delay_ms,
-        initial_locked,
-        ctx.velocity_threshold,
-    );
-    let mut missed_pings: u32 = 0;
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(3));
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    let hotkey_cfg = manguesechee_core::config::load()
-        .map(|c| c.hotkeys)
-        .unwrap_or_default();
-    let mut hotkey_matcher = HotkeyMatcher::from_config(&hotkey_cfg);
-
-    let get_grid =
-        |ipc_state: &Arc<std::sync::Mutex<crate::ipc_server::AgentState>>| -> GridTopology {
-            let s = ipc_state.lock().unwrap();
-            GridTopology::from_peer_infos(&s.peers)
-        };
-
-    info!(
-        "ready — move cursor to screen edge or use hotkeys to switch to peer (locked={initial_locked}, deadzone={}px, delay={}ms, velocity_thresh={}px)",
-        ctx.deadzone_px, ctx.delay_ms, ctx.velocity_threshold
-    );
-
-    loop {
-        {
-            let is_locked = ctx.ipc_state.lock().unwrap().cursor_locked;
-            edge.set_locked(is_locked);
-        }
-
-        tokio::select! {
-            maybe_ev = ctx.ev_rx.recv() => {
-                let Some(event) = maybe_ev else {
-                    warn!("local input event stream ended — ungrabbing");
-                    let _ = ctx.grab_mouse_tx.send(false);
-                    let _ = ctx.grab_keyboard_tx.send(false);
-                    ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                    break;
-                };
-
-                if let InputEvent::Key { key, pressed } = &event {
-                    if *pressed && *key == KeyCode::KEY_V && hotkey_matcher.ctrl_held() {
-                        crate::file_transfer::notify_premature_paste_if_transferring(ctx.ipc_state);
-                    }
-                    if *pressed && *key == KeyCode::KEY_C && hotkey_matcher.ctrl_held() {
-                        let tx = ctx.clip_tx_for_keys.clone();
-                        let settings = ctx.ipc_state.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(150)).await;
-                            if let Some(text) = clipboard::read_if_enabled(&settings, clipboard::get_text) {
-                                if !text.is_empty() && !crate::clipboard::is_already_synced(&text) {
-                                    crate::clipboard::mark_synced(&text);
-                                    let _ = tx.send(Message::ClipboardSync { text }).await;
-                                }
-                            }
-                        });
-                    }
-                    if let Some(action) = hotkey_matcher.process_key(*key, *pressed) {
-                        match action {
-                            HotkeyAction::ToggleCursorLock => {
-                                let new_locked = {
-                                    let mut s = ctx.ipc_state.lock().unwrap();
-                                    s.cursor_locked = !s.cursor_locked;
-                                    s.cursor_locked
-                                };
-                                edge.set_locked(new_locked);
-                                if let Ok(mut cfg) = manguesechee_core::config::load() {
-                                    cfg.input.cursor_locked = new_locked;
-                                    let _ = manguesechee_core::config::save(&cfg);
-                                }
-                                info!("🔒 Hotkey toggled cursor lock: {}", if new_locked { "LOCKED" } else { "UNLOCKED" });
-                                continue;
-                            }
-
-                            HotkeyAction::DirectionalJump(jump_edge) => {
-                                let grid = get_grid(ctx.ipc_state);
-                                let (dx, dy) = jump_edge.delta();
-                                let next_coord = (active_coord.0 + dx, active_coord.1 + dy);
-                                info!("⌨️ Directional Jump {jump_edge:?} requested from {active_coord:?} -> {next_coord:?}");
-
-                                if next_coord == (0, 0) {
-                                    if state == ControllerState::Forwarding {
-                                        info!("⌨️ Directional Jump {jump_edge:?}: returning to Local screen (0, 0)");
-                                        let _ = ctx.sender.send(&Message::ReturnControl { edge: jump_edge, ratio: None }).await;
-                                        let _ = ctx.grab_mouse_tx.send(false);
-                                        let _ = ctx.grab_keyboard_tx.send(false);
-                                        state = ControllerState::Local;
-                                        active_coord = (0, 0);
-                                        ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                        hotkey_matcher.reset_modifiers();
-                                        edge.place_at_center();
-                                        edge.arm_cooldown(Duration::from_millis(300));
-                                    }
-                                } else if let Some(target_node) = grid.find_at(next_coord.0, next_coord.1) {
-                                    info!("⌨️ Directional Jump {jump_edge:?}: target screen '{}' at {next_coord:?}", target_node.name);
-                                    match state {
-                                        ControllerState::Local => {
-                                            let _ = ctx.grab_mouse_tx.send(true);
-                                            let _ = ctx.grab_keyboard_tx.send(true);
-                                            if let Err(e) = ctx.sender.send(&Message::EdgeCrossed { edge: jump_edge, ratio: None }).await {
-                                                warn!("failed to send EdgeCrossed on directional jump: {e}");
-                                                let _ = ctx.grab_mouse_tx.send(false);
-                                                let _ = ctx.grab_keyboard_tx.send(false);
-                                                ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                                break;
-                                            }
-                                            state = ControllerState::Forwarding;
-                                            active_coord = next_coord;
-                                            ctx.ipc_state.lock().unwrap().is_forwarding = true;
-                                            hotkey_matcher.reset_modifiers();
-                                            edge.place_at_center();
-                                            edge.arm_cooldown(Duration::from_millis(300));
-                                            if ctx.ipc_state.lock().unwrap().clipboard_enabled {
-                                                sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
-                                            }
-                                        }
-                                        ControllerState::Forwarding => {
-                                            active_coord = next_coord;
-                                            hotkey_matcher.reset_modifiers();
-                                            let _ = ctx.sender.send(&Message::EdgeCrossed { edge: jump_edge, ratio: None }).await;
-                                        }
-                                    }
-                                } else {
-                                    let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                                    match state {
-                                        ControllerState::Local if jump_edge == target_edge => {
-                                            info!("⌨️ Directional Jump {jump_edge:?}: jumping to peer ({})", ctx.addr);
-                                            let _ = ctx.grab_mouse_tx.send(true);
-                                            let _ = ctx.grab_keyboard_tx.send(true);
-                                            if let Err(e) = ctx.sender.send(&Message::EdgeCrossed { edge: target_edge, ratio: None }).await {
-                                                warn!("failed to send EdgeCrossed: {e}");
-                                                let _ = ctx.grab_mouse_tx.send(false);
-                                                let _ = ctx.grab_keyboard_tx.send(false);
-                                                ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                                break;
-                                            }
-                                            state = ControllerState::Forwarding;
-                                            active_coord = target_edge.delta();
-                                            ctx.ipc_state.lock().unwrap().is_forwarding = true;
-                                            hotkey_matcher.reset_modifiers();
-                                            edge.place_at_center();
-                                            edge.arm_cooldown(Duration::from_millis(300));
-                                            if ctx.ipc_state.lock().unwrap().clipboard_enabled {
-                                                sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
-                                            }
-                                        }
-                                        ControllerState::Forwarding if jump_edge == target_edge.opposite() => {
-                                            info!("⌨️ Directional Jump {jump_edge:?}: returning to Local screen (0, 0)");
-                                            let _ = ctx.sender.send(&Message::ReturnControl { edge: target_edge, ratio: None }).await;
-                                            let _ = ctx.grab_mouse_tx.send(false);
-                                            let _ = ctx.grab_keyboard_tx.send(false);
-                                            state = ControllerState::Local;
-                                            active_coord = (0, 0);
-                                            ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                            hotkey_matcher.reset_modifiers();
-                                            edge.place_at_center();
-                                            edge.arm_cooldown(Duration::from_millis(300));
-                                        }
-                                        _ => {
-                                            info!("⌨️ Directional Jump {jump_edge:?}: hit grid boundary at {active_coord:?} (no adjacent screen)");
-                                        }
-                                    }
-                                }
-                                continue;
-                            }
-
-                            HotkeyAction::SwitchScreen => {
-                                let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                                match state {
-                                    ControllerState::Local => {
-                                        info!("⌨️ Hotkey switch: jumping to peer screen ({})", ctx.addr);
-                                        let _ = ctx.grab_mouse_tx.send(true);
-                                        let _ = ctx.grab_keyboard_tx.send(true);
-                                        if let Err(e) = ctx.sender.send(&Message::EdgeCrossed { edge: target_edge, ratio: None }).await {
-                                            warn!("failed to send EdgeCrossed on hotkey switch: {e}");
-                                            let _ = ctx.grab_mouse_tx.send(false);
-                                            let _ = ctx.grab_keyboard_tx.send(false);
-                                            ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                            break;
-                                        }
-                                        state = ControllerState::Forwarding;
-                                        active_coord = target_edge.delta();
-                                        ctx.ipc_state.lock().unwrap().is_forwarding = true;
-                                        hotkey_matcher.reset_modifiers();
-                                        edge.place_at_center();
-                                        edge.arm_cooldown(Duration::from_millis(300));
-
-                                        if ctx.ipc_state.lock().unwrap().clipboard_enabled {
-                                            sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
-                                        }
-                                    }
-                                    ControllerState::Forwarding => {
-                                        info!("⌨️ Hotkey switch: returning to local screen");
-                                        let _ = ctx.sender.send(&Message::ReturnControl { edge: target_edge, ratio: None }).await;
-                                        let _ = ctx.grab_mouse_tx.send(false);
-                                        let _ = ctx.grab_keyboard_tx.send(false);
-                                        state = ControllerState::Local;
-                                        active_coord = (0, 0);
-                                        ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                        hotkey_matcher.reset_modifiers();
-                                        edge.place_at_center();
-                                        edge.arm_cooldown(Duration::from_millis(300));
-                                    }
-                                }
-                                continue;
-                            }
-
-                            HotkeyAction::EmergencyEscape => {
-                                if state == ControllerState::Forwarding {
-                                    let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                                    info!("🚨 Emergency escape hotkey triggered (key code {}) — ungrabbing immediately", key.0);
-                                    let _ = ctx.sender.send(&Message::ReturnControl { edge: target_edge, ratio: None }).await;
-                                    let _ = ctx.grab_mouse_tx.send(false);
-                                    let _ = ctx.grab_keyboard_tx.send(false);
-                                    state = ControllerState::Local;
-                                    active_coord = (0, 0);
-                                    ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                    hotkey_matcher.reset_modifiers();
-                                    edge.place_at_center();
-                                    edge.arm_cooldown(Duration::from_millis(300));
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                match state {
-                    ControllerState::Local => {
-                        if let InputEvent::MouseMove { dx, dy } = &event {
-                            let grid = get_grid(ctx.ipc_state);
-                            let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                            edge.set_allowed_edge(None);
-
-                            if let Some(crossed) = edge.update(*dx, *dy) {
-                                let (cdx, cdy) = crossed.delta();
-                                let neighbor_coord = (active_coord.0 + cdx, active_coord.1 + cdy);
-                                let is_valid = grid.find_at(neighbor_coord.0, neighbor_coord.1).is_some()
-                                    || crossed == target_edge;
-
-                                if is_valid {
-                                    let ratio = edge.current_ratio(crossed);
-                                    info!("→ EdgeCrossed ({crossed:?}, ratio={ratio:.2}) to {neighbor_coord:?} — grabbing");
-                                    let _ = ctx.grab_mouse_tx.send(true);
-                                    let _ = ctx.grab_keyboard_tx.send(true);
-                                    if let Err(e) = ctx.sender.send(&Message::EdgeCrossed { edge: crossed, ratio: Some(ratio) }).await {
-                                        warn!("failed to send EdgeCrossed to {}: {e} — ungrabbing", ctx.addr);
-                                        let _ = ctx.grab_mouse_tx.send(false);
-                                        let _ = ctx.grab_keyboard_tx.send(false);
-                                        ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                        break;
-                                    }
-                                    state = ControllerState::Forwarding;
-                                    active_coord = neighbor_coord;
-                                    ctx.ipc_state.lock().unwrap().is_forwarding = true;
-                                    hotkey_matcher.reset_modifiers();
-
-                                    if ctx.ipc_state.lock().unwrap().clipboard_enabled {
-                                        sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
-                                    }
-                                } else {
-                                    edge.place_at_entry(&crossed);
-                                }
-                            }
-                        }
-                    }
-                    ControllerState::Forwarding => {
-                        let res = tokio::time::timeout(
-                            Duration::from_millis(500),
-                            ctx.sender.send(&Message::InputEvent(event)),
-                        ).await;
-                        match res {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => {
-                                warn!("failed to send InputEvent to {}: {e} — ungrabbing", ctx.addr);
-                                let _ = ctx.grab_mouse_tx.send(false);
-                                let _ = ctx.grab_keyboard_tx.send(false);
-                                break;
-                            }
-                            Err(_) => {
-                                warn!("timeout sending InputEvent to {} (peer likely offline) — ungrabbing", ctx.addr);
-                                let _ = ctx.grab_mouse_tx.send(false);
-                                let _ = ctx.grab_keyboard_tx.send(false);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            _ = ping_interval.tick() => {
-                if missed_pings >= 4 {
-                    warn!("peer {} missed 4 consecutive heartbeats — connection dead, ungrabbing and disconnecting", ctx.addr);
-                    let _ = ctx.grab_mouse_tx.send(false);
-                    let _ = ctx.grab_keyboard_tx.send(false);
-                    break;
-                }
-                missed_pings += 1;
-                let ping_res = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    ctx.sender.send(&Message::Ping),
-                ).await;
-                match ping_res {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        warn!("heartbeat ping to {} failed: {e} — ungrabbing and disconnecting", ctx.addr);
-                        let _ = ctx.grab_mouse_tx.send(false);
-                        let _ = ctx.grab_keyboard_tx.send(false);
-                        break;
-                    }
-                    Err(_) => {
-                        warn!("heartbeat ping send to {} timed out (missed_pings={missed_pings})", ctx.addr);
-                    }
-                }
-            }
-
-            Some(clip_msg) = ctx.clip_msg_rx.recv() => {
-                match clip_msg {
-                    Message::ClipboardSync { text } => {
-                        if !ctx.ipc_state.lock().unwrap().clipboard_enabled { continue; }
-                        let local_allowed = ctx.ipc_state.lock().unwrap().file_transfer_enabled;
-                        let peer_allowed = ctx.peer_files_enabled.load(Ordering::SeqCst);
-                        let files_allowed = local_allowed && peer_allowed;
-                        if !peer_allowed && crate::file_clipboard::parse_clipboard_file_uris(&text).is_some() {
-                            info!("→ skipping file transfer: peer has file transfer disabled");
-                        }
-                        if files_allowed {
-                            if let Some(paths) = crate::file_clipboard::parse_clipboard_file_uris(&text) {
-                                let (files, disk_paths, total_size) = crate::file_clipboard::collect_file_entries(&paths);
-                                let cfg_clip = manguesechee_core::config::load().map(|c| c.clipboard).unwrap_or_default();
-                                let bg_limit = (cfg_clip.background_limit_mb as u64) * 1024 * 1024;
-
-                                if total_size <= bg_limit {
-                                    crate::file_transfer::spawn_background_sender(ctx.addr.to_string(), files, disk_paths, total_size, Arc::clone(ctx.ipc_state));
-                                } else {
-                                    let size_str = crate::file_clipboard::format_bytes(total_size);
-                                    let limit_str = crate::file_clipboard::format_bytes(bg_limit);
-                                    warn!("transfer size {size_str} exceeds limit {limit_str} — falling back to plain text path");
-                                    crate::file_clipboard::show_notification(
-                                        "Manguesechee",
-                                        &format!("⚠️ Transfert ignoré : {size_str} dépasse la limite autorisée ({limit_str})"),
-                                    );
-                                    if let Err(e) = ctx.sender.send(&Message::ClipboardSync { text }).await {
-                                        warn!("failed to send clipboard sync: {e}");
-                                        let _ = ctx.grab_mouse_tx.send(false);
-                                        let _ = ctx.grab_keyboard_tx.send(false);
-                                        break;
-                                    }
-                                }
-                            } else {
-                                if let Err(e) = ctx.sender.send(&Message::ClipboardSync { text }).await {
-                                    warn!("failed to send clipboard sync: {e}");
-                                    let _ = ctx.grab_mouse_tx.send(false);
-                                    let _ = ctx.grab_keyboard_tx.send(false);
-                                    break;
-                                }
-                            }
-                        } else if crate::file_clipboard::parse_clipboard_file_uris(&text).is_none() {
-                            if let Err(e) = ctx.sender.send(&Message::ClipboardSync { text }).await {
-                                warn!("failed to send clipboard sync: {e}");
-                                let _ = ctx.grab_mouse_tx.send(false);
-                                let _ = ctx.grab_keyboard_tx.send(false);
-                                break;
-                            }
-                        }
-                    }
-                    other => {
-                        if let Err(e) = ctx.sender.send(&other).await {
-                            warn!("failed to send clipboard msg: {e}");
-                            let _ = ctx.grab_mouse_tx.send(false);
-                            let _ = ctx.grab_keyboard_tx.send(false);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            Ok(bmsg) = ctx.broadcast_rx.recv() => {
-                if matches!(bmsg, Message::Goodbye) {
-                    info!("broadcast Goodbye received — disconnecting from peer {}", ctx.addr);
-                    let _ = ctx.grab_mouse_tx.send(false);
-                    let _ = ctx.grab_keyboard_tx.send(false);
-                    ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                    let _ = ctx.sender.send(&Message::Goodbye).await;
-                    break;
-                }
-                if matches!(bmsg, Message::ReturnControl { .. }) {
-                    if state == ControllerState::Forwarding {
-                        let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                        info!("IPC ReturnControl: ungrabbing and returning to local screen");
-                        let _ = ctx.sender.send(&Message::ReturnControl { edge: target_edge, ratio: None }).await;
-                        let _ = ctx.grab_mouse_tx.send(false);
-                        let _ = ctx.grab_keyboard_tx.send(false);
-                        state = ControllerState::Local;
-                        active_coord = (0, 0);
-                        ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                        edge.place_at_center();
-                        edge.arm_cooldown(Duration::from_millis(300));
-                    }
-                    continue;
-                }
-                if matches!(bmsg, Message::EdgeCrossed { .. }) {
-                    if state == ControllerState::Local {
-                        let target_edge = resolve_target_edge(ctx.ipc_state, ctx.addr);
-                        info!("IPC SwitchScreen: grabbing and switching to peer screen ({})", ctx.addr);
-                        let _ = ctx.grab_mouse_tx.send(true);
-                        let _ = ctx.grab_keyboard_tx.send(true);
-                        if let Err(e) = ctx.sender.send(&Message::EdgeCrossed { edge: target_edge, ratio: None }).await {
-                            warn!("failed to send EdgeCrossed on IPC switch: {e}");
-                            let _ = ctx.grab_mouse_tx.send(false);
-                            let _ = ctx.grab_keyboard_tx.send(false);
-                            ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                            break;
-                        }
-                        state = ControllerState::Forwarding;
-                        active_coord = target_edge.delta();
-                        ctx.ipc_state.lock().unwrap().is_forwarding = true;
-                        edge.place_at_center();
-                        edge.arm_cooldown(Duration::from_millis(300));
-                        if ctx.ipc_state.lock().unwrap().clipboard_enabled {
-                            sync_clipboard_on_entry(ctx.sender, ctx.ipc_state, ctx.peer_files_enabled, ctx.addr).await;
-                        }
-                    }
-                    continue;
-                }
-                if let Err(e) = ctx.sender.send(&bmsg).await {
-                    warn!("failed to send broadcast msg to peer: {e}");
-                    let _ = ctx.grab_mouse_tx.send(false);
-                    let _ = ctx.grab_keyboard_tx.send(false);
-                    ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                    break;
-                }
-            }
-
-            inbound = ctx.inbound_rx.recv() => {
-                match inbound {
-                    Some(InboundSignal::ReturnControl(exit_edge, ratio)) => {
-                        if state == ControllerState::Forwarding {
-                            let (edx, edy) = exit_edge.delta();
-                            let next_coord = (active_coord.0 + edx, active_coord.1 + edy);
-                            let grid = get_grid(ctx.ipc_state);
-
-                            if next_coord == (0, 0) || grid.find_at(next_coord.0, next_coord.1).is_none() {
-                                info!("← ReturnControl ({exit_edge:?}, ratio={ratio:?}) from {active_coord:?} -> returning to local (0, 0)");
-                                let _ = ctx.grab_mouse_tx.send(false);
-                                let _ = ctx.grab_keyboard_tx.send(false);
-                                state = ControllerState::Local;
-                                active_coord = (0, 0);
-                                ctx.ipc_state.lock().unwrap().is_forwarding = false;
-                                hotkey_matcher.reset_modifiers();
-                                let return_edge = exit_edge.opposite();
-                                edge.place_at_entry_ratio(&return_edge, ratio);
-                                edge.arm_cooldown(Duration::from_millis(1500));
-                            } else {
-                                info!("← ReturnControl ({exit_edge:?}, ratio={ratio:?}) traversing from {active_coord:?} to adjacent screen at {next_coord:?}");
-                                active_coord = next_coord;
-                                let _ = ctx.sender.send(&Message::EdgeCrossed { edge: exit_edge, ratio }).await;
-                            }
-                        }
-                    }
-                    Some(InboundSignal::Pong) => {
-                        missed_pings = 0;
-                    }
-                    Some(InboundSignal::Disconnected(reason)) => {
-                        warn!("peer {} disconnected ({reason}) — ungrabbing and exiting session", ctx.addr);
-                        let _ = ctx.grab_mouse_tx.send(false);
-                        let _ = ctx.grab_keyboard_tx.send(false);
-                        break;
-                    }
-                    None => {
-                        warn!("inbound channel closed for {} — ungrabbing and exiting session", ctx.addr);
-                        let _ = ctx.grab_mouse_tx.send(false);
-                        let _ = ctx.grab_keyboard_tx.send(false);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 pub async fn connect_to(
     addr: &str,
     local_name: String,
     local_id: String,
     local_display_name: String,
-    mouse_path: Option<PathBuf>,
-    keyboard_path: Option<PathBuf>,
-    screen_width: u32,
-    screen_height: u32,
-    deadzone_px: u32,
-    delay_ms: u32,
-    velocity_threshold: u32,
+    local_port: u16,
     ipc_state: crate::ipc_server::SharedState,
     broadcast_tx: tokio::sync::broadcast::Sender<Message>,
 ) -> anyhow::Result<()> {
-    info!("connecting to {addr}  (screen {screen_width}×{screen_height})");
+    info!("connecting to {addr}");
     let mut transport = connect(addr).await?;
 
     crate::session::client_tls(&mut transport, &local_name).await?;
-    let peer =
-        exchange_identity(&mut transport, &local_name, &local_id, &local_display_name).await?;
+    let peer = exchange_identity(
+        &mut transport,
+        &local_name,
+        &local_id,
+        &local_display_name,
+        local_port,
+    )
+    .await?;
     let _session = crate::session::authenticate(
         &mut transport,
         &peer.id,
@@ -1140,56 +470,77 @@ pub async fn connect_to(
         .await;
     let peer_files_enabled = Arc::new(AtomicBool::new(true));
 
-    let (mouse_paths, keyboard_paths) =
-        setup_capture_devices(mouse_path.as_ref(), keyboard_path.as_ref(), &mut sender).await?;
-    let (mut ev_rx, grab_mouse_tx, grab_keyboard_tx) =
-        spawn_capture_workers(mouse_paths, keyboard_paths);
-
-    let (clip_msg_tx, mut clip_msg_rx) = mpsc::channel::<Message>(16);
-    let clip_tx_for_keys = clip_msg_tx.clone();
-    clipboard::spawn_watcher(clip_msg_tx, ipc_state.clone());
-    let mut inbound_rx = spawn_inbound_receiver(
-        clip_tx_for_keys.clone(),
+    let (routed_tx, mut routed_rx) = mpsc::channel(512);
+    let router = ipc_state
+        .lock()
+        .unwrap()
+        .router
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("controller unavailable"))?;
+    router.send(crate::routing::Command::Register {
+        id: peer.id.clone(),
+        address: addr.into(),
+        session: _session.1,
+        writer: routed_tx,
+    })?;
+    let (clip_tx, mut clips) = mpsc::channel(16);
+    clipboard::spawn_watcher(clip_tx.clone(), ipc_state.clone());
+    let mut signals = spawn_inbound_receiver(
+        clip_tx,
         receiver,
         initial_msg,
-        addr.to_string(),
-        Arc::clone(&ipc_state),
-        Arc::clone(&peer_files_enabled),
-        grab_mouse_tx.clone(),
-        grab_keyboard_tx.clone(),
+        addr.into(),
+        ipc_state.clone(),
+        peer_files_enabled.clone(),
     );
-
-    let _grab_guard = GrabGuard {
-        grab_mouse_tx: grab_mouse_tx.clone(),
-        grab_keyboard_tx: grab_keyboard_tx.clone(),
-        ipc_state: Arc::clone(&ipc_state),
-    };
-
-    let mut broadcast_rx = broadcast_tx.subscribe();
-
-    let loop_ctx = ClientLoopContext {
-        addr,
-        sender: &mut sender,
-        ev_rx: &mut ev_rx,
-        inbound_rx: &mut inbound_rx,
-        clip_msg_rx: &mut clip_msg_rx,
-        clip_tx_for_keys: &clip_tx_for_keys,
-        broadcast_rx: &mut broadcast_rx,
-        grab_mouse_tx: &grab_mouse_tx,
-        grab_keyboard_tx: &grab_keyboard_tx,
-        ipc_state: &ipc_state,
-        peer_files_enabled: &peer_files_enabled,
-        screen_width,
-        screen_height,
-        deadzone_px,
-        delay_ms,
-        velocity_threshold,
-    };
-
-    run_client_event_loop(loop_ctx).await?;
-
-    let _ = grab_mouse_tx.send(false);
-    let _ = grab_keyboard_tx.send(false);
-    let _ = sender.send(&Message::Goodbye).await;
-    Ok(())
+    let mut broadcasts = broadcast_tx.subscribe();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(3));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut missed = 0;
+    let result: anyhow::Result<()> = async {
+        loop {
+            let message = tokio::select! {
+                item=routed_rx.recv()=>match item {Some(msg)=>msg,None=>break},
+                signal=signals.recv()=>match signal {
+                    Some(InboundSignal::Pong)=>{missed=0;continue;}
+                    Some(InboundSignal::ReturnControl(edge,ratio))=>{
+                        router.send(crate::routing::Command::Returned{id:peer.id.clone(),session:_session.1,edge,ratio})?;
+                        continue;
+                    }
+                    Some(InboundSignal::Disconnected(reason))=>{info!("session closed: {reason}");break;}
+                    None=>break,
+                },
+                _=heartbeat.tick()=>{anyhow::ensure!(missed<4,"peer heartbeat expired");missed+=1;Message::Ping}
+                item=broadcasts.recv()=>match item {
+                    Ok(Message::Goodbye)=>break,
+                    Ok(Message::TopologySync{target,..}) if target != peer.id=>continue,
+                    Ok(msg)=>msg,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,
+                    Err(_)=>break,
+                },
+                item=clips.recv()=>match item {
+                    Some(Message::ClipboardSync{text})=>{
+                        if !ipc_state.lock().unwrap().clipboard_enabled {continue;}
+                        if let Some(paths)=crate::file_clipboard::parse_clipboard_file_uris(&text) {
+                            if ipc_state.lock().unwrap().file_transfer_enabled && peer_files_enabled.load(Ordering::SeqCst) {
+                                let (files,paths,total)=crate::file_clipboard::collect_file_entries(&paths);
+                                let limit=manguesechee_core::config::load()?.clipboard.background_limit_mb;
+                                if total<=u64::from(limit)*1024*1024 {crate::file_transfer::spawn_background_sender(addr.into(),files,paths,total,ipc_state.clone());}
+                            }
+                            continue;
+                        }
+                        Message::ClipboardSync{text}
+                    }
+                    Some(msg)=>msg,None=>break,
+                }
+            };
+            tokio::time::timeout(Duration::from_millis(750),sender.send(&message)).await??;
+        }
+        Ok(())
+    }.await;
+    let _ = router.send(crate::routing::Command::Closed {
+        id: peer.id,
+        session: _session.1,
+    });
+    result
 }

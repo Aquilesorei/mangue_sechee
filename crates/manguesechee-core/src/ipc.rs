@@ -90,6 +90,8 @@ pub enum GuiCommand {
 pub enum AgentEvent {
     Status {
         #[serde(default)]
+        active_peer: Option<String>,
+        #[serde(default)]
         pending_pairings: Vec<PairingRequest>,
         local_name: String,
         #[serde(default)]

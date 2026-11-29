@@ -302,14 +302,7 @@ fn setup_wizard(window: &MainWindow) {
         let mut cfg = config::load().unwrap_or_default();
         cfg.input.enabled = role != 2;
 
-        if !peer_addr.trim().is_empty() {
-            cfg.peers.clear();
-            cfg.peers.push(config::PeerConfig::new(
-                "primary-peer",
-                Some(peer_addr.trim().to_string()),
-                side.trim().to_lowercase(),
-            ));
-        }
+        cfg.update_primary_peer(peer_addr.trim(), &side.trim().to_lowercase());
 
         if cfg.screen.width == 1920 && cfg.screen.height == 1080 {
             if let Some((w_det, h_det)) = manguesechee_input::try_detect_screen_size() {
@@ -418,14 +411,7 @@ fn setup_settings(window: &MainWindow) {
 
         let peer_ip = w.get_setting_peer_addr().trim().to_string();
         let peer_pos = w.get_setting_peer_pos().trim().to_lowercase();
-        if !peer_ip.is_empty() {
-            cfg.peers.clear();
-            cfg.peers.push(config::PeerConfig::new(
-                "primary-peer",
-                Some(peer_ip),
-                peer_pos,
-            ));
-        }
+        cfg.update_primary_peer(&peer_ip, &peer_pos);
 
         cfg.theme = if w.get_is_dark() {
             "dark".into()
@@ -1009,6 +995,7 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                 topology_configured,
                 active_transfers,
                 transfer_history,
+                active_peer,
                 pending_pairings,
                 ..
             }) = poll_status()
@@ -1035,13 +1022,17 @@ fn setup_polling_timer(window: &MainWindow, tray_handle: TrayHandle) -> slint::T
                             .find(|item| item.address == *p || p.contains(&item.address))
                             .map(|item| item.effective_display_name())
                             .unwrap_or_else(|| manguesechee_core::names::clean_display_name("", p));
-                        format!("Forwarding → {peer_disp}")
+                        if active_peer.is_some() {
+                            format!("Forwarding → {peer_disp}")
+                        } else {
+                            format!("Connected to {peer_disp}")
+                        }
                     }
                     None => "Ready".into(),
                 };
 
                 if let Some(ref handle) = th {
-                    let is_fwd = connected_to.is_some();
+                    let is_fwd = active_peer.is_some();
                     let locked = cursor_locked;
                     let conn = connected_to.clone();
                     let p_list = peers.clone();

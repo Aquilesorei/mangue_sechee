@@ -7,6 +7,9 @@ use tracing::{info, warn};
 
 #[derive(Debug)]
 pub struct AgentState {
+    pub router: Option<crate::routing::Control>,
+    pub attempts: std::collections::HashSet<String>,
+    pub active_peer: Option<String>,
     pub sessions: crate::session::Sessions,
     pub local_name: String,
     pub local_display_name: String,
@@ -31,6 +34,9 @@ pub struct AgentState {
 impl Default for AgentState {
     fn default() -> Self {
         Self {
+            router: None,
+            attempts: Default::default(),
+            active_peer: None,
             sessions: Default::default(),
             local_name: String::new(),
             local_display_name: String::new(),
@@ -127,6 +133,31 @@ async fn handle_client(
     Ok(())
 }
 
+fn sync_peer_position(
+    state: &SharedState,
+    tx: &tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
+    address: &str,
+    position: String,
+) {
+    let s = state.lock().unwrap();
+    let address = if address.is_empty() {
+        s.connected_to.as_deref()
+    } else {
+        Some(address)
+    };
+    if let Some(peer) = s
+        .sessions
+        .live
+        .values()
+        .find(|c| Some(c.address.as_str()) == address)
+    {
+        let _ = tx.send(manguesechee_core::protocol::Message::TopologySync {
+            target: peer.id.clone(),
+            position,
+        });
+    }
+}
+
 fn handle_command(
     cmd: GuiCommand,
     state: &SharedState,
@@ -145,6 +176,7 @@ fn handle_command(
         GuiCommand::GetStatus => {
             let s = state.lock().unwrap();
             AgentEvent::Status {
+                active_peer: s.active_peer.clone(),
                 pending_pairings: s
                     .sessions
                     .pending
@@ -182,6 +214,8 @@ fn handle_command(
             s.connected_to = None;
             s.topology_configured = false;
             s.disconnect_requested = true;
+            s.sessions.live.clear();
+            s.sessions.pending.clear();
             let _ = broadcast_tx.send(manguesechee_core::protocol::Message::Goodbye);
             AgentEvent::Ok
         }
@@ -247,20 +281,19 @@ fn handle_command(
             AgentEvent::Ok
         }
         GuiCommand::SwitchScreen => {
-            let is_fwd = state.lock().unwrap().is_forwarding;
-            info!("IPC: switch screen requested (currently forwarding={is_fwd})");
-            if is_fwd {
-                let _ = broadcast_tx.send(manguesechee_core::protocol::Message::ReturnControl {
-                    edge: manguesechee_core::protocol::Edge::Right,
-                    ratio: None,
-                });
+            if state
+                .lock()
+                .unwrap()
+                .router
+                .as_ref()
+                .is_some_and(|r| r.send(crate::routing::Command::Switch).is_ok())
+            {
+                AgentEvent::Ok
             } else {
-                let _ = broadcast_tx.send(manguesechee_core::protocol::Message::EdgeCrossed {
-                    edge: manguesechee_core::protocol::Edge::Right,
-                    ratio: None,
-                });
+                AgentEvent::Error {
+                    message: "input router unavailable".into(),
+                }
             }
-            AgentEvent::Ok
         }
         GuiCommand::SetEdgeResistance { delay_ms } => {
             info!("IPC: set edge resistance delay to {delay_ms} ms");
@@ -305,12 +338,7 @@ fn handle_command(
                 s.topology_configured = true;
                 let single_peer = s.peers.len() == 1;
                 for p in &mut s.peers {
-                    if address.is_empty()
-                        || single_peer
-                        || p.address == address
-                        || address.contains(&p.address)
-                        || p.address.contains(&address)
-                    {
+                    if address.is_empty() || single_peer || p.address == address {
                         p.position = pos_clean.clone();
                         p.grid_x = gx;
                         p.grid_y = gy;
@@ -339,10 +367,6 @@ fn handle_command(
                     if address.is_empty()
                         || single_peer
                         || p.address.as_deref().unwrap_or("") == address
-                        || p.address
-                            .as_deref()
-                            .is_some_and(|a| !a.is_empty() && address.contains(a))
-                        || p.address.as_deref().unwrap_or("").contains(&address)
                     {
                         p.position = pos_clean.clone();
                         p.grid_x = Some(gx);
@@ -351,9 +375,7 @@ fn handle_command(
                 }
                 let _ = manguesechee_core::config::save(&cfg);
             }
-            let _ = broadcast_tx.send(manguesechee_core::protocol::Message::TopologySync {
-                position: pos_clean,
-            });
+            sync_peer_position(state, broadcast_tx, &address, pos_clean);
             AgentEvent::Ok
         }
         GuiCommand::SyncTopologyGrid {
@@ -377,12 +399,7 @@ fn handle_command(
                 s.topology_configured = true;
                 let single_peer = s.peers.len() == 1;
                 for p in &mut s.peers {
-                    if address.is_empty()
-                        || single_peer
-                        || p.address == address
-                        || address.contains(&p.address)
-                        || p.address.contains(&address)
-                    {
+                    if address.is_empty() || single_peer || p.address == address {
                         p.position = pos_str.clone();
                         p.grid_x = grid_x;
                         p.grid_y = grid_y;
@@ -395,10 +412,6 @@ fn handle_command(
                     if address.is_empty()
                         || single_peer
                         || p.address.as_deref().unwrap_or("") == address
-                        || p.address
-                            .as_deref()
-                            .is_some_and(|a| !a.is_empty() && address.contains(a))
-                        || p.address.as_deref().unwrap_or("").contains(&address)
                     {
                         p.position = pos_str.clone();
                         p.grid_x = Some(grid_x);
@@ -407,8 +420,7 @@ fn handle_command(
                 }
                 let _ = manguesechee_core::config::save(&cfg);
             }
-            let _ = broadcast_tx
-                .send(manguesechee_core::protocol::Message::TopologySync { position: pos_str });
+            sync_peer_position(state, broadcast_tx, &address, pos_str);
             AgentEvent::Ok
         }
         GuiCommand::SetDisplayName { display_name } => {
@@ -437,10 +449,7 @@ fn handle_command(
             {
                 let mut s = state.lock().unwrap();
                 for p in &mut s.peers {
-                    if p.address == address
-                        || address.contains(&p.address)
-                        || p.address.contains(&address)
-                    {
+                    if p.address == address {
                         p.display_name = clean.clone();
                     }
                 }

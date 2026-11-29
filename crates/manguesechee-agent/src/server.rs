@@ -14,6 +14,7 @@ use crate::edge::EdgeDetector;
 
 #[derive(Debug, Clone)]
 struct PeerIdentity {
+    port: u16,
     name: String,
     id: String,
     display_name: String,
@@ -96,6 +97,7 @@ pub async fn run(
 async fn negotiate_tls_and_identity(
     mut transport: TcpTransport,
     peer_addr: SocketAddr,
+    local_port: u16,
     local_name: &str,
     local_id: &str,
     local_display_name: &str,
@@ -104,7 +106,7 @@ async fn negotiate_tls_and_identity(
     let (certs, key) = manguesechee_network::tls::load_or_generate_identity(local_name)?;
     let config = manguesechee_network::tls::create_server_config(certs, key)?;
     transport.upgrade_to_tls_server(config).await?;
-    let (peer_name, peer_id, peer_display_name) = match transport.receive().await? {
+    let (peer_name, peer_id, peer_display_name, listen_port) = match transport.receive().await? {
         Message::FileSession {
             transfer_id,
             ticket,
@@ -118,21 +120,23 @@ async fn negotiate_tls_and_identity(
             .await?;
             return Ok(None);
         }
-        Message::Identity {
+        Message::ControlIdentity {
             name,
             id,
             display_name,
+            port,
         } => {
             let display = manguesechee_core::names::clean_display_name(
                 display_name.as_deref().unwrap_or(""),
                 &id,
             );
-            (name, id, display)
+            (name, id, display, port)
         }
         _ => anyhow::bail!("expected peer identity from {peer_addr}"),
     };
     transport
-        .send(&Message::Identity {
+        .send(&Message::ControlIdentity {
+            port: local_port,
             name: local_name.to_string(),
             id: local_id.to_string(),
             display_name: Some(local_display_name.to_string()),
@@ -142,6 +146,7 @@ async fn negotiate_tls_and_identity(
     Ok(Some((
         transport,
         PeerIdentity {
+            port: listen_port,
             name: peer_name,
             id: peer_id,
             display_name: peer_display_name,
@@ -161,11 +166,7 @@ fn register_peer_and_auto_connect(
 
     let existing_pos = {
         let mut s = ipc_state.lock().unwrap();
-        if let Some(existing) = s
-            .peers
-            .iter_mut()
-            .find(|p| p.address.contains(&peer_ip) || p.name == peer.name)
-        {
+        if let Some(existing) = s.peers.iter_mut().find(|p| p.address == peer_target_addr) {
             existing.paired = true;
             if !manguesechee_core::names::is_raw_uuid(&peer.display_name) {
                 existing.display_name = peer.display_name.clone();
@@ -180,9 +181,7 @@ fn register_peer_and_auto_connect(
                 .and_then(|cfg| {
                     cfg.peers
                         .iter()
-                        .find(|p| {
-                            p.address.as_deref().unwrap_or("").contains(&peer_ip) || p.id == peer.id
-                        })
+                        .find(|p| p.address.as_ref() == Some(&peer_target_addr) || p.id == peer.id)
                         .map(|p| p.position.clone())
                 })
                 .unwrap_or_else(|| "right".to_string());
@@ -205,7 +204,7 @@ fn register_peer_and_auto_connect(
         if !cfg
             .peers
             .iter()
-            .any(|p| p.address.as_deref().unwrap_or("").contains(&peer_ip))
+            .any(|p| p.address.as_ref() == Some(&peer_target_addr))
         {
             cfg.peers.push(
                 manguesechee_core::config::PeerConfig::new(
@@ -219,7 +218,11 @@ fn register_peer_and_auto_connect(
         }
 
         if cfg.input.enabled {
-            let already_connected = ipc_state.lock().unwrap().connected_to.is_some();
+            let already_connected = ipc_state
+                .lock()
+                .unwrap()
+                .attempts
+                .contains(&peer_target_addr);
             if !already_connected {
                 info!("Bidirectional auto-connect: initiating reverse controller connection to {peer_target_addr}");
                 let _ = connect_tx.send(peer_target_addr.clone());
@@ -232,6 +235,7 @@ fn register_peer_and_auto_connect(
 
 fn spawn_outbound_sender(
     mut sender: TcpSender,
+    peer_id: String,
     mut acks: tokio::sync::mpsc::Receiver<String>,
     mut out_rx: tokio::sync::mpsc::Receiver<Message>,
     mut broadcast_rx: tokio::sync::broadcast::Receiver<Message>,
@@ -287,6 +291,7 @@ fn spawn_outbound_sender(
                     }
                 }
                 Ok(msg) = broadcast_rx.recv() => {
+                    if matches!(&msg, Message::TopologySync {target, ..} if target != &peer_id) { continue; }
                     if let Err(e) = sender.send(&msg).await {
                         warn!("broadcast send: {e}");
                         break;
@@ -438,7 +443,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
             }
         }
 
-        Message::TopologySync { position } => {
+        Message::TopologySync { position, .. } => {
             let opp = manguesechee_core::protocol::opposite_position(&position).to_string();
             info!("received TopologySync: peer set our position to {position} -> setting peer to {opp}");
             {
@@ -446,7 +451,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
                 s.topology_configured = true;
                 let single_peer = s.peers.len() == 1;
                 for p in &mut s.peers {
-                    if single_peer || p.address.contains(ctx.peer_ip) || p.name == ctx.peer_name {
+                    if single_peer || p.address == ctx.peer_ip || p.name == ctx.peer_name {
                         p.position = opp.clone();
                     }
                 }
@@ -455,7 +460,7 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
                 let single_peer = cfg.peers.len() == 1;
                 for p in &mut cfg.peers {
                     if single_peer
-                        || p.address.as_deref().unwrap_or("").contains(ctx.peer_ip)
+                        || p.address.as_deref() == Some(ctx.peer_ip)
                         || p.id == ctx.peer_id
                     {
                         p.position = opp.clone();
@@ -470,15 +475,14 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
             {
                 let mut s = ctx.ipc_state.lock().unwrap();
                 for p in &mut s.peers {
-                    if p.address.contains(ctx.peer_ip) || p.name == name || p.name == ctx.peer_name
-                    {
+                    if p.address == ctx.peer_ip || p.name == name || p.name == ctx.peer_name {
                         p.display_name = display_name.clone();
                     }
                 }
             }
             if let Ok(mut cfg) = manguesechee_core::config::load() {
                 for p in &mut cfg.peers {
-                    if p.address.as_deref().unwrap_or("").contains(ctx.peer_ip)
+                    if p.address.as_deref() == Some(ctx.peer_ip)
                         || p.id == ctx.peer_id
                         || p.name.as_deref() == Some(&name)
                     {
@@ -562,6 +566,7 @@ async fn handle(
     let Some((mut transport, peer)) = negotiate_tls_and_identity(
         transport,
         peer_addr,
+        port,
         &local_name,
         &local_id,
         &local_display_name,
@@ -572,7 +577,7 @@ async fn handle(
         return Ok(());
     };
 
-    let address = format!("{}:{}", peer_addr.ip(), port);
+    let address = SocketAddr::new(peer_addr.ip(), peer.port).to_string();
     let _session = crate::session::authenticate(
         &mut transport,
         &peer.id,
@@ -584,7 +589,7 @@ async fn handle(
     let initial_msg = None;
     ipc_state.lock().unwrap().tls_active = true;
     let peer_target_addr =
-        register_peer_and_auto_connect(peer_addr, port, &peer, &ipc_state, &connect_tx);
+        register_peer_and_auto_connect(peer_addr, peer.port, &peer, &ipc_state, &connect_tx);
 
     let (sender, receiver) = transport.into_split();
     let mut devices = VirtualDevices::new()?;
@@ -612,6 +617,7 @@ async fn handle(
     let (acks, ack_rx) = tokio::sync::mpsc::channel(1);
     let outbound = spawn_outbound_sender(
         sender,
+        peer.id.clone(),
         ack_rx,
         out_rx,
         broadcast_rx,
@@ -623,7 +629,7 @@ async fn handle(
     let mut has_control = false;
     let mut ctrl_held = false;
     let mut file_receiver = crate::file_transfer::FileReceiver::default();
-    let peer_ip = peer_addr.ip().to_string();
+    let peer_ip = address.clone();
 
     let loop_ctx = ServerLoopContext {
         acks,
