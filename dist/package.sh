@@ -15,7 +15,6 @@ set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-VERSION="0.2.0"
 NAME="manguesechee"
 DESCRIPTION="Software KVM for Linux — control multiple machines with one keyboard and mouse"
 MAINTAINER="Manguesechee contributors"
@@ -25,10 +24,8 @@ LICENSE="TBD"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 
-ARCH_DEB=$(uname -m \
-  | sed 's/x86_64/amd64/' \
-  | sed 's/aarch64/arm64/' \
-  | sed 's/armv7l/armhf/')
+source "$DIST_DIR/platform.sh"
+VERSION="$package_version"
 ARCH_RPM=$(uname -m)
 
 # ── Format detection ──────────────────────────────────────────────────────────
@@ -37,20 +34,7 @@ FORMAT="${1:-auto}"
 case "$FORMAT" in
   --deb) FORMAT=deb ;;
   --rpm) FORMAT=rpm ;;
-  auto)
-    # Prefer rpm if dnf/rpm present (Fedora, COSMIC, RHEL, openSUSE).
-    # Fall back to deb if dpkg present (Debian, Ubuntu, Mint).
-    if command -v rpmbuild &>/dev/null; then
-      FORMAT=rpm
-    elif command -v dpkg-deb &>/dev/null; then
-      FORMAT=deb
-    else
-      echo "error: no supported package tool found."
-      echo "  Fedora/COSMIC : sudo dnf install rpm-build"
-      echo "  Debian/Ubuntu : dpkg-deb ships with dpkg (should already be present)"
-      exit 1
-    fi
-    ;;
+  auto) FORMAT=$(package_format) ;;
   *)
     echo "Usage: $0 [--deb|--rpm]"
     exit 1
@@ -92,7 +76,7 @@ esac
 echo ""
 echo "==> Building release binaries…"
 cd "$REPO_ROOT"
-cargo build --release --workspace
+cargo build --release --workspace --locked
 
 AGENT_BIN="$REPO_ROOT/target/release/manguesechee-agent"
 UI_BIN="$REPO_ROOT/target/release/manguesechee-ui"
@@ -111,7 +95,10 @@ done
 # ── .deb ─────────────────────────────────────────────────────────────────────
 
 build_deb() {
-  local PKG="${NAME}_${VERSION}_${ARCH_DEB}"
+  local filename PKG ARCH_DEB
+  filename=$(deb_filename)
+  PKG="${filename%.deb}"
+  ARCH_DEB=$(dpkg --print-architecture)
   local STAGE="$DIST_DIR/.stage_deb/$PKG"
 
   rm -rf "$STAGE"
@@ -136,7 +123,7 @@ Package: manguesechee
 Version: $VERSION
 Architecture: $ARCH_DEB
 Maintainer: $MAINTAINER
-Depends: libc6
+Depends: libc6, libgcc-s1, libfontconfig1, libxkbcommon0
 Recommends: wl-clipboard, xclip, libnotify-bin
 Description: $DESCRIPTION
 Homepage: $URL
@@ -146,7 +133,7 @@ EOF
 #!/bin/sh
 set -e
 if [ -x /usr/lib/manguesechee/post-install.sh ]; then
-    /usr/lib/manguesechee/post-install.sh || true
+    /usr/lib/manguesechee/post-install.sh
 fi
 exit 0
 EOF

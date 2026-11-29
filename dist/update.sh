@@ -13,6 +13,14 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+source "$REPO_ROOT/dist/platform.sh"
+if [[ "$(package_format || true)" == deb ]]; then
+    if [[ "$EUID" -eq 0 ]]; then
+        exec "$REPO_ROOT/dist/install.sh" --deb --update
+    fi
+    exec sudo "$REPO_ROOT/dist/install.sh" --deb --update
+fi
+
 # ── 1. Identify Target User ──────────────────────────────────────────────────
 
 find_target_user() {

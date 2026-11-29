@@ -11,40 +11,25 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 
-FORMAT="${1:-auto}"
+source "$DIST_DIR/platform.sh"
 
-# ── Resolve format ─────────────────────────────────────────────────────────────
-
-resolve_format() {
-  if [[ "$FORMAT" == "auto" ]]; then
-    if command -v apt-get &>/dev/null || command -v dpkg &>/dev/null; then
-      FORMAT=deb
-    elif command -v dnf &>/dev/null || command -v rpm &>/dev/null; then
-      FORMAT=rpm
-    else
-      echo "error: cannot detect package manager (tried apt/dpkg and dnf/rpm)."
-      exit 1
-    fi
-  fi
-  case "$FORMAT" in
-    --deb) FORMAT=deb ;;
-    --rpm) FORMAT=rpm ;;
-    deb|rpm) ;;
-    *) echo "Usage: $0 [--deb|--rpm]"; exit 1 ;;
+FORMAT=auto
+mode=auto
+for arg in "$@"; do
+  case "$arg" in
+    auto|deb|rpm|--deb|--rpm) FORMAT="${arg#--}" ;;
+    --update) mode=update ;;
+    --force) mode=install ;;
+    *) echo "Usage: $0 [--deb|--rpm] [--update|--force]" >&2; exit 1 ;;
   esac
-}
+done
+if [[ "$FORMAT" == auto ]]; then
+  FORMAT=$(package_format)
+fi
 
-resolve_format
-
-# ── Check for Existing Installation ──────────────────────────────────────────
-
-if [[ "${1:-}" == "--update" ]] || [[ "$FORMAT" == "auto" && -f /usr/bin/manguesechee-agent && -f /usr/bin/manguesechee-ui && "${1:-}" != "--force" ]]; then
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo " Existing Manguesechee installation detected."
-    echo " Running fast update (updating binaries & restarting service)…"
-    echo " (Use --force to perform a full clean reinstall from package)"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    exec "$DIST_DIR/update.sh"
+# APT also handles upgrades of locally built packages.
+if [[ "$FORMAT" == rpm && "$mode" == update ]]; then
+  exec "$DIST_DIR/update.sh"
 fi
 
 # ── Check we're running as root (needed for package install) ──────────────────
@@ -66,27 +51,36 @@ check_tool() {
   esac
 }
 
+build_user=${SUDO_USER:-$(id -un)}
+build_home=$(getent passwd "$build_user" | cut -d: -f6)
+as_builder() {
+  if [[ "$build_user" == "$(id -un)" ]]; then
+    env PATH="$build_home/.cargo/bin:$PATH" "$@"
+  else
+    sudo -H -u "$build_user" env PATH="$build_home/.cargo/bin:$PATH" "$@"
+  fi
+}
+has_build_toolchain() {
+  local compiler rust_version
+  as_builder cargo --version >/dev/null 2>&1 || return 1
+  compiler=$(as_builder rustc --version 2>/dev/null) || return 1
+  read -r _ rust_version _ <<< "$compiler"
+  [[ "$(printf '%s\n' 1.92.0 "$rust_version" | sort -V | head -n1)" == 1.92.0 ]]
+}
+
 case "$FORMAT" in
   deb)
-    apt-get update -qq 2>/dev/null || true
-    check_tool dpkg-deb dpkg
-    check_tool pkg-config pkg-config
-    if ! pkg-config --exists fontconfig 2>/dev/null; then
-      echo "==> Installing fontconfig development headers (required for Slint UI)…"
-      apt-get install -y libfontconfig1-dev
+    apt-get update -o APT::Update::Error-Mode=any
+    packages=(build-essential dpkg pkg-config libxkbcommon-dev wl-clipboard xclip libnotify-bin acl ca-certificates)
+    if apt-cache show libfontconfig-dev >/dev/null 2>&1; then
+      packages+=(libfontconfig-dev)
+    else
+      packages+=(libfontconfig1-dev)
     fi
-    if ! pkg-config --exists xkbcommon 2>/dev/null; then
-      apt-get install -y libxkbcommon-dev 2>/dev/null || true
+    if ! has_build_toolchain; then
+      packages+=(cargo rustc)
     fi
-    if ! command -v notify-send &>/dev/null; then
-      echo "==> Installing notification tool (notify-send)…"
-      apt-get install -y libnotify-bin 2>/dev/null || true
-    fi
-    if ! command -v wl-copy &>/dev/null || ! command -v xclip &>/dev/null; then
-      echo "==> Installing clipboard tools (wl-clipboard, xclip)…"
-      apt-get install -y wl-clipboard xclip 2>/dev/null || true
-    fi
-    check_tool cargo    cargo   || true  # Rust installed separately
+    apt-get install -y --no-install-recommends "${packages[@]}"
     ;;
   rpm)
     check_tool rpmbuild rpm-build
@@ -106,34 +100,21 @@ case "$FORMAT" in
       echo "==> Installing clipboard tools (wl-clipboard, xclip)…"
       dnf install -y wl-clipboard xclip 2>/dev/null || true
     fi
-    check_tool cargo    cargo   || true
+    if ! has_build_toolchain; then dnf install -y cargo rust; fi
     ;;
 esac
 
-if ! command -v cargo &>/dev/null; then
-  echo ""
-  echo "error: cargo (Rust toolchain) is required to build from source."
-  echo "  Install via: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+if ! has_build_toolchain; then
+  echo "Rust 1.92 or newer and Cargo are required. Update the Rust toolchain for $build_user and rerun the installer." >&2
   exit 1
 fi
 
-# ── Build package ─────────────────────────────────────────────────────────────
-
 echo "==> Building package (format: $FORMAT)…"
-# Run package.sh as the original user (not root) so Cargo home is correct.
-SUDO_USER_HOME=$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)
-export HOME="$SUDO_USER_HOME"
-export PATH="$HOME/.cargo/bin:$PATH"
-
-# Resolve flag for package.sh
-PKG_FLAG="--$FORMAT"
-sudo -u "${SUDO_USER:-$USER}" bash "$DIST_DIR/package.sh" "$PKG_FLAG"
-
-# ── Find the produced package ─────────────────────────────────────────────────
+as_builder bash "$DIST_DIR/package.sh" "--$FORMAT"
 
 case "$FORMAT" in
   deb)
-    PKG=$(find "$DIST_DIR" -maxdepth 1 -name "*.deb" | sort | tail -1)
+    PKG="$DIST_DIR/$(deb_filename)"
     ;;
   rpm)
     PKG=$(find "$DIST_DIR" -name "*.rpm" | sort | tail -1)
@@ -152,9 +133,7 @@ echo "==> Installing $PKG"
 
 case "$FORMAT" in
   deb)
-    dpkg -i "$PKG"
-    # Fix any missing deps
-    apt-get install -f -y 2>/dev/null || true
+    apt-get install -y --reinstall "$PKG"
     ;;
   rpm)
     dnf install -y "$PKG" 2>/dev/null \
@@ -162,21 +141,5 @@ case "$FORMAT" in
     ;;
 esac
 
-# ── Post-install configuration ────────────────────────────────────────────────
-echo ""
-echo "==> Running automated configuration…"
-if [[ -x "$DIST_DIR/post-install.sh" ]]; then
-  "$DIST_DIR/post-install.sh"
-elif [[ -x /usr/lib/manguesechee/post-install.sh ]]; then
-  /usr/lib/manguesechee/post-install.sh
-fi
-
-echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo " Manguesechee has been packaged, installed, and fully configured!"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo ""
-echo " Services, firewall rules, and group permissions are all in place."
-echo " You can launch Manguesechee from your application menu, or run:"
-echo "   manguesechee-ui"
-echo ""
+# Both native packages invoke post-install.sh from their package hooks.
+echo "==> Installation finished. Launch manguesechee-ui from your desktop session."

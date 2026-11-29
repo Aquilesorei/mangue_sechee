@@ -8,11 +8,13 @@ This guide covers installing, configuring, and running Manguesechee via its nati
 
 ### 1.1 Automated Distribution Install (Recommended)
 
-Manguesechee provides an automated packaging and installation script for RPM (Fedora, RHEL) and DEB (Pop!_OS, Ubuntu, Debian) based distributions:
+Manguesechee provides an automated packaging and installation script for RPM (Fedora, RHEL) and DEB (Kali Rolling, Pop!_OS, Ubuntu, Debian) based distributions:
 
 ```sh
 sudo ./dist/install.sh
 ```
+
+On Kali Rolling, run this command from your desktop account using `sudo`. It builds a native Debian package and installs it through APT. To update an existing installation, pull the latest source and run the same command again.
 
 The script configures:
 - Compilation of release binaries (`manguesechee-agent`, `manguesechee-ui`, `manguesechee-cli`)
@@ -28,8 +30,8 @@ If building manually from source:
 
 ```sh
 # Install build dependencies:
-# Debian/Ubuntu/Pop!_OS:
-sudo apt install -y pkg-config libfontconfig1-dev libxkbcommon-dev
+# Kali Rolling / Debian / Ubuntu / Pop!_OS:
+sudo apt install -y build-essential pkg-config libfontconfig-dev libxkbcommon-dev
 # Fedora/RHEL:
 sudo dnf install -y pkgconf-pkg-config fontconfig-devel libxkbcommon-devel
 
