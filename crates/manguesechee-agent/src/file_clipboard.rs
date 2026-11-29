@@ -182,27 +182,25 @@ fn collect_dir_entries(
 }
 
 /// Get destination directory in user cache for receiving files.
-pub fn staging_dir(transfer_id: &str) -> PathBuf {
+pub fn staging_base() -> anyhow::Result<PathBuf> {
     let base = dirs::cache_dir()
-        .unwrap_or_else(|| {
-            PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() }))
-        })
-        .join("manguesechee")
-        .join("staged");
-    let _ = std::fs::create_dir_all(&base);
-    base.join(transfer_id)
+        .ok_or_else(|| anyhow::anyhow!("no user cache directory"))?
+        .join("manguesechee/staged");
+    std::fs::create_dir_all(&base)?;
+    Ok(base)
 }
 
-/// Clean old staged transfers, keeping only recent ones.
 pub fn clean_old_staged_dirs() {
-    let base = dirs::cache_dir()
-        .unwrap_or_else(|| {
-            PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() }))
-        })
-        .join("manguesechee")
-        .join("staged");
+    let Ok(base) = staging_base() else {
+        return;
+    };
     if let Ok(entries) = std::fs::read_dir(&base) {
-        let mut dirs: Vec<_> = entries.flatten().filter(|e| e.path().is_dir()).collect();
+        let mut dirs: Vec<_> = entries
+            .flatten()
+            .filter(|e| {
+                e.file_name().as_encoded_bytes().starts_with(b"received-") && e.path().is_dir()
+            })
+            .collect();
         // Keep up to 5 most recent transfer dirs
         if dirs.len() > 5 {
             dirs.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
@@ -289,7 +287,7 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
         Ok(())
     } else {
         // Fallback arboard plain text ONLY if wl-copy / xclip were unavailable
-        let _ = crate::clipboard::set_text(&uri_list);
+
         anyhow::bail!("failed to set file clipboard via wl-copy or xclip")
     }
 }
