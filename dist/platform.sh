@@ -29,3 +29,7 @@ deb_filename() {
     arch=$(dpkg --print-architecture) || return 1
     printf 'manguesechee_%s_%s.deb\n' "$package_version" "$arch"
 }
+
+rpm_filename() {
+    printf 'manguesechee-%s-1%s.%s.rpm\n' "$package_version" "$(rpm --eval '%{?dist}')" "$(uname -m)"
+}

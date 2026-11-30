@@ -4,6 +4,7 @@
 # Idempotent: detects existing configuration and skips redundant steps.
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/agent-service.sh"
 
 # ── 1. Identify Target User ──────────────────────────────────────────────────
 
@@ -144,15 +145,20 @@ fi
 # ── 7. Systemd User Service ──────────────────────────────────────────────────
 
 if [[ -n "$TARGET_USER" && -n "$TARGET_UID" ]]; then
+    migrate_legacy_agent_unit /etc/systemd/user/manguesechee-agent.service "$TARGET_HOME"
+    migrate_legacy_agent_unit "$TARGET_HOME/.config/systemd/user/manguesechee-agent.service.d/override.conf" "$TARGET_HOME" \
+        runuser -u "$TARGET_USER" --
     loginctl enable-linger "$TARGET_USER" 2>/dev/null || true
-    systemctl --user -M "${TARGET_USER}@" enable manguesechee-agent 2>/dev/null || true
-    if systemctl --user -M "${TARGET_USER}@" restart manguesechee-agent 2>/dev/null; then
-        echo "    ✓ manguesechee-agent service restarted"
-    elif su -l "$TARGET_USER" -c \
-          "export XDG_RUNTIME_DIR=/run/user/$TARGET_UID; systemctl --user enable manguesechee-agent && systemctl --user restart manguesechee-agent" 2>/dev/null; then
+    user_systemctl() {
+        runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user "$@"
+    }
+    if user_systemctl daemon-reload && user_systemctl enable manguesechee-agent && user_systemctl restart manguesechee-agent &&
+        agent_pid=$(user_systemctl show -p MainPID --value manguesechee-agent) &&
+        [[ "/proc/$agent_pid/exe" -ef /usr/bin/manguesechee-agent ]]; then
         echo "    ✓ manguesechee-agent service restarted"
     else
-        echo "    Start the service from your desktop session with: systemctl --user enable --now manguesechee-agent"
+        echo "    The installed agent could not be verified. In your desktop session, run:" >&2
+        echo "    systemctl --user daemon-reload && systemctl --user restart manguesechee-agent" >&2
     fi
 fi
 
