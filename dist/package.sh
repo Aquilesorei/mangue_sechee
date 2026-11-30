@@ -109,6 +109,7 @@ build_deb() {
   install -Dm755 "$UI_BIN"     "$STAGE/usr/bin/manguesechee-ui"
   install -Dm755 "$CLI_BIN"    "$STAGE/usr/bin/manguesechee-cli"
   install -Dm755 "$DIST_DIR/post-install.sh" "$STAGE/usr/lib/manguesechee/post-install.sh"
+  install -Dm644 "$DIST_DIR/agent-service.sh" "$STAGE/usr/lib/manguesechee/agent-service.sh"
   install -Dm644 "$SERVICE"    "$STAGE/usr/lib/systemd/user/manguesechee-agent.service"
   install -Dm644 "$UDEV"       "$STAGE/usr/lib/udev/rules.d/99-manguesechee.rules"
   install -Dm644 "$DESKTOP"    "$STAGE/usr/share/applications/manguesechee-ui.desktop"
@@ -186,6 +187,7 @@ install -Dm755 $AGENT_BIN                   %{buildroot}/usr/bin/manguesechee-ag
 install -Dm755 $UI_BIN                      %{buildroot}/usr/bin/manguesechee-ui
 install -Dm755 $CLI_BIN                     %{buildroot}/usr/bin/manguesechee-cli
 install -Dm755 $DIST_DIR/post-install.sh    %{buildroot}/usr/lib/manguesechee/post-install.sh
+install -Dm644 $DIST_DIR/agent-service.sh   %{buildroot}/usr/lib/manguesechee/agent-service.sh
 install -Dm644 $SERVICE                     %{buildroot}/usr/lib/systemd/user/manguesechee-agent.service
 install -Dm644 $UDEV                        %{buildroot}/usr/lib/udev/rules.d/99-manguesechee.rules
 install -Dm644 $DESKTOP                     %{buildroot}/usr/share/applications/manguesechee-ui.desktop
@@ -200,6 +202,7 @@ install -Dm644 $REPO_ROOT/README.md          %{buildroot}/usr/share/doc/manguese
 /usr/bin/manguesechee-ui
 /usr/bin/manguesechee-cli
 /usr/lib/manguesechee/post-install.sh
+/usr/lib/manguesechee/agent-service.sh
 /usr/lib/systemd/user/manguesechee-agent.service
 /usr/lib/udev/rules.d/99-manguesechee.rules
 /usr/share/applications/manguesechee-ui.desktop

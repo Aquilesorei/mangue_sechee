@@ -197,6 +197,13 @@ echo "    ✓ Updated systemd service unit"
 
 echo "==> Restarting manguesechee-agent service…"
 if [[ -n "$TARGET_USER" ]]; then
+    source "$REPO_ROOT/dist/agent-service.sh"
+    legacy_override="$TARGET_HOME/.config/systemd/user/manguesechee-agent.service.d/override.conf"
+    if [[ "$EUID" -eq "$TARGET_UID" ]]; then
+        migrate_legacy_agent_unit "$legacy_override" "$TARGET_HOME"
+    else
+        migrate_legacy_agent_unit "$legacy_override" "$TARGET_HOME" $SUDO_CMD runuser -u "$TARGET_USER" --
+    fi
     user_systemctl() {
         if [[ "$EUID" -eq "$TARGET_UID" ]]; then
             systemctl --user "$@"

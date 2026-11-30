@@ -4,6 +4,7 @@
 # Idempotent: detects existing configuration and skips redundant steps.
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/agent-service.sh"
 
 # ── 1. Identify Target User ──────────────────────────────────────────────────
 
@@ -144,10 +145,9 @@ fi
 # ── 7. Systemd User Service ──────────────────────────────────────────────────
 
 if [[ -n "$TARGET_USER" && -n "$TARGET_UID" ]]; then
-    legacy_unit=/etc/systemd/user/manguesechee-agent.service
-    if [[ -f "$legacy_unit" ]] && grep -Fxq "ExecStart=$TARGET_HOME/.local/bin/manguesechee-agent" "$legacy_unit"; then
-        sed -i 's|^ExecStart=.*[.]local/bin/manguesechee-agent$|ExecStart=/usr/bin/manguesechee-agent|' "$legacy_unit"
-    fi
+    migrate_legacy_agent_unit /etc/systemd/user/manguesechee-agent.service "$TARGET_HOME"
+    migrate_legacy_agent_unit "$TARGET_HOME/.config/systemd/user/manguesechee-agent.service.d/override.conf" "$TARGET_HOME" \
+        runuser -u "$TARGET_USER" --
     loginctl enable-linger "$TARGET_USER" 2>/dev/null || true
     user_systemctl() {
         runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user "$@"
