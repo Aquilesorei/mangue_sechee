@@ -118,7 +118,7 @@ case "$FORMAT" in
     PKG="$DIST_DIR/$(deb_filename)"
     ;;
   rpm)
-    PKG=$(find "$DIST_DIR" -name "*.rpm" | sort | tail -1)
+    PKG="$DIST_DIR/$(rpm_filename)"
     ;;
 esac
 
@@ -137,8 +137,13 @@ case "$FORMAT" in
     apt-get install -y --reinstall "$PKG"
     ;;
   rpm)
-    dnf install -y "$PKG" 2>/dev/null \
-      || rpm -Uvh --force "$PKG"
+    installed=$(rpm -q --qf '%{NEVRA}' manguesechee 2>/dev/null) || installed=
+    built=$(rpm -qp --qf '%{NEVRA}' "$PKG")
+    if [[ "$installed" == "$built" ]]; then
+      dnf reinstall -y "$PKG"
+    else
+      dnf install -y "$PKG"
+    fi
     ;;
 esac
 

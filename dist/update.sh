@@ -3,7 +3,7 @@
 #
 # Rebuilds and replaces the agent and UI binaries, updates the desktop launcher,
 # and restarts the background service.
-# Skips udev rules, group modifications, firewall setup, and existing configs.
+# Preserves the existing config and refreshes the udev rules and user service.
 #
 # Usage:
 #   ./dist/update.sh          # Auto-prompts for sudo only when copying files
@@ -27,8 +27,12 @@ find_target_user() {
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         echo "$SUDO_USER"; return
     fi
+    if [[ "$EUID" -ne 0 ]]; then
+        id -un
+        return
+    fi
     local logged_user
-    logged_user=$(loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 {print $2; exit}')
+    logged_user=$(loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 {print $2; exit}' || true)
     if [[ -n "$logged_user" ]]; then
         echo "$logged_user"; return
     fi
@@ -101,9 +105,9 @@ if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
     SUDO_USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
     export HOME="$SUDO_USER_HOME"
     export PATH="$HOME/.cargo/bin:$PATH"
-    sudo -u "$SUDO_USER" env PATH="$PATH" HOME="$HOME" cargo build --release --workspace
+    sudo -u "$SUDO_USER" env PATH="$PATH" HOME="$HOME" cargo build --release --workspace --locked
 else
-    cargo build --release --workspace
+    cargo build --release --workspace --locked
 fi
 
 AGENT_BIN="$REPO_ROOT/target/release/manguesechee-agent"
@@ -193,23 +197,21 @@ echo "    ✓ Updated systemd service unit"
 
 echo "==> Restarting manguesechee-agent service…"
 if [[ -n "$TARGET_USER" ]]; then
-    systemctl --user -M "${TARGET_USER}@" daemon-reload 2>/dev/null || true
-    if [[ "$EUID" -eq 0 ]]; then
-        su -l "$TARGET_USER" -c \
-          "XDG_RUNTIME_DIR=/run/user/$TARGET_UID systemctl --user daemon-reload" 2>/dev/null || true
-    else
-        systemctl --user daemon-reload 2>/dev/null || true
-    fi
-
-    if systemctl --user -M "${TARGET_USER}@" restart manguesechee-agent 2>/dev/null; then
+    user_systemctl() {
+        if [[ "$EUID" -eq "$TARGET_UID" ]]; then
+            systemctl --user "$@"
+        else
+            $SUDO_CMD runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user "$@"
+        fi
+    }
+    if user_systemctl daemon-reload && user_systemctl restart manguesechee-agent &&
+        agent_pid=$(user_systemctl show -p MainPID --value manguesechee-agent) &&
+        [[ "/proc/$agent_pid/exe" -ef /usr/bin/manguesechee-agent ]]; then
         echo "    ✓ Service restarted for $TARGET_USER"
-    elif [[ "$EUID" -eq 0 ]]; then
-        su -l "$TARGET_USER" -c \
-          "XDG_RUNTIME_DIR=/run/user/$TARGET_UID systemctl --user restart manguesechee-agent" 2>/dev/null || true
-        echo "    ✓ Service restarted"
     else
-        systemctl --user restart manguesechee-agent 2>/dev/null || true
-        echo "    ✓ Service restarted"
+        echo "Binaries updated, but the installed agent could not be verified." >&2
+        echo "In your desktop session, run systemctl --user daemon-reload && systemctl --user restart manguesechee-agent" >&2
+        exit 1
     fi
 fi
 

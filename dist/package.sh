@@ -5,6 +5,7 @@
 #   ./dist/package.sh          # auto-detect format from the current OS
 #   ./dist/package.sh --deb    # force .deb  (requires dpkg-deb)
 #   ./dist/package.sh --rpm    # force .rpm  (requires rpm-build)
+#   ./dist/package.sh --rpm /tmp/packages  # write the package to a separate directory
 #
 # On Fedora/COSMIC:  sudo dnf install rpm-build
 # On Ubuntu/Debian:  dpkg-deb is included with dpkg (pre-installed)
@@ -23,6 +24,7 @@ LICENSE="TBD"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
+OUTPUT_DIR="${2:-$DIST_DIR}"
 
 source "$DIST_DIR/platform.sh"
 VERSION="$package_version"
@@ -148,7 +150,7 @@ exit 0
 EOF
   chmod 755 "$STAGE/DEBIAN/prerm"
 
-  local OUT="$DIST_DIR/${PKG}.deb"
+  local OUT="$OUTPUT_DIR/${PKG}.deb"
   dpkg-deb --build --root-owner-group "$STAGE" "$OUT"
   rm -rf "$DIST_DIR/.stage_deb"
 
@@ -223,18 +225,13 @@ EOF
 
   rpmbuild \
     --define "_topdir $RPMBUILD" \
-    --define "_rpmdir $DIST_DIR" \
     --bb "$SPEC"
 
+  local filename OUT
+  filename=$(rpm_filename)
+  OUT="$OUTPUT_DIR/$filename"
+  mv "$RPMBUILD/RPMS/$ARCH_RPM/$filename" "$OUT"
   rm -rf "$RPMBUILD"
-
-  local OUT
-  OUT=$(find "$DIST_DIR" -name "manguesechee-*.rpm" | sort | tail -1)
-  if [[ -n "$OUT" && "$(dirname "$OUT")" != "$DIST_DIR" ]]; then
-    mv "$OUT" "$DIST_DIR/"
-    rmdir "$(dirname "$OUT")" 2>/dev/null || true
-    OUT="$DIST_DIR/$(basename "$OUT")"
-  fi
   echo ""
   echo "==> Package: $OUT"
   du -h "$OUT"
@@ -242,6 +239,7 @@ EOF
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
 
+mkdir -p "$OUTPUT_DIR"
 case "$FORMAT" in
   deb) build_deb ;;
   rpm) build_rpm ;;
