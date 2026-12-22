@@ -31,6 +31,19 @@ jobs:
             dpkg \
             rpm
 
+      - name: Verify that the tag matches every declared version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          source dist/platform.sh
+          crates=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)
+          if [[ "v$package_version" != "$GITHUB_REF_NAME" || "$crates" != "$package_version" ]]; then
+            echo "tag $GITHUB_REF_NAME, package $package_version, crates $crates" >&2
+            exit 1
+          fi
+
+      - name: Test the released commit
+        run: XDG_CONFIG_HOME="$(mktemp -d)" XDG_CACHE_HOME="$(mktemp -d)" cargo test --workspace --locked
+
       - name: Make scripts executable
         run: chmod +x dist/*.sh
 
@@ -46,7 +59,7 @@ jobs:
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
             dist/*.deb

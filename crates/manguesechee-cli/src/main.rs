@@ -11,7 +11,7 @@ use std::time::Duration;
 #[derive(Parser, Debug)]
 #[command(
     name = "manguesechee-cli",
-    version = "0.2.0",
+    version,
     about = "Control and monitor Manguesechee Linux KVM from the command line"
 )]
 struct Cli {
@@ -312,6 +312,24 @@ fn daemon_alive() -> (bool, Option<i32>) {
     (alive, if alive { Some(pid) } else { None })
 }
 
+fn status_json(running: bool, pid: Option<i32>, status: Option<&AgentEvent>) -> serde_json::Value {
+    serde_json::json!({ "running": running, "pid": pid, "status": status })
+}
+
+/// Poll until `done` returns something or `limit` elapses.
+fn wait_for<T>(limit: Duration, mut done: impl FnMut() -> Option<T>) -> Option<T> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(result) = done() {
+            return Some(result);
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn print_status(json: bool, waybar: bool) -> Result<()> {
     let (alive, pid) = daemon_alive();
 
@@ -398,20 +416,12 @@ fn print_status(json: bool, waybar: bool) -> Result<()> {
     }
 
     if json {
-        if !alive {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "running": false,
-                    "pid": null,
-                    "status": null
-                })
-            );
-            return Ok(());
-        }
-
-        let status_ev = query_status()?;
-        println!("{}", serde_json::to_string_pretty(&status_ev)?);
+        // One shape whether the daemon runs or not.
+        let status = if alive { Some(query_status()?) } else { None };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status_json(alive, pid, status.as_ref()))?
+        );
         return Ok(());
     }
 
@@ -605,34 +615,54 @@ fn cmd_connect(target: &str) -> Result<()> {
         }
     }
 
-    if !addr.contains(':') {
-        addr = format!("{addr}:24800");
-    }
+    let addr = manguesechee_core::files::normalize_address(&addr)?;
 
     println!("Connecting to {addr}…");
-    let resp = send_command(&GuiCommand::Connect {
+    apply_command(GuiCommand::Connect {
         address: addr.clone(),
-    })?;
+    })
+    .context("Connection failed")?;
 
-    match resp {
-        AgentEvent::Ok => {
-            println!("✓ Connection command sent.");
-            std::thread::sleep(Duration::from_millis(600));
-            if let Ok(AgentEvent::Status { connected_to, .. }) = query_status() {
-                if let Some(ref c) = connected_to {
-                    println!("✓ Successfully connected to {c}");
-                } else {
-                    println!("⌛ Connecting in background to {addr}… (Run 'manguesechee-cli status' to verify)");
-                }
-            }
-        }
-        AgentEvent::Error { message } => {
-            bail!("Connection failed: {message}");
-        }
-        _ => {}
+    // Only the requested peer counts, not another one already connected.
+    let outcome = wait_for(Duration::from_secs(8), || match query_status() {
+        Ok(AgentEvent::Status {
+            peers,
+            pending_pairings,
+            last_error,
+            ..
+        }) => connect_outcome(
+            &addr,
+            &peers,
+            !pending_pairings.is_empty(),
+            last_error.as_deref(),
+        ),
+        _ => None,
+    });
+    match outcome {
+        Some(Ok(message)) => println!("{message}"),
+        Some(Err(message)) => bail!("{message}"),
+        None => bail!("Not connected to {addr} yet. Check 'manguesechee-cli status'."),
     }
-
     Ok(())
+}
+
+fn connect_outcome(
+    addr: &str,
+    peers: &[ipc::PeerInfo],
+    pairing: bool,
+    error: Option<&str>,
+) -> Option<Result<String, String>> {
+    if peers.iter().any(|p| p.address == addr && p.connected) {
+        Some(Ok(format!("✓ Connected to {addr}")))
+    } else if pairing {
+        Some(Ok(
+            "⌛ Pairing approval required: compare the codes on both machines.".into(),
+        ))
+    } else {
+        error
+            .filter(|e| e.contains(addr))
+            .map(|e| Err(e.to_string()))
+    }
 }
 
 fn cmd_disconnect() -> Result<()> {
@@ -681,12 +711,23 @@ fn cmd_toggle_lock() -> Result<()> {
     Ok(())
 }
 
+fn active_peer() -> Result<Option<String>> {
+    match query_status()? {
+        AgentEvent::Status { active_peer, .. } => Ok(active_peer),
+        _ => bail!("unexpected agent response"),
+    }
+}
+
 fn cmd_switch() -> Result<()> {
-    let resp = send_command(&GuiCommand::SwitchScreen)?;
-    match resp {
-        AgentEvent::Ok => println!("🖥️ Switched screen focus."),
-        AgentEvent::Error { message } => bail!("Switch failed: {message}"),
-        _ => {}
+    let before = active_peer()?;
+    apply_command(GuiCommand::SwitchScreen).context("Switch failed")?;
+    let after = wait_for(Duration::from_secs(1), || {
+        active_peer().ok().filter(|now| *now != before)
+    });
+    match after {
+        Some(Some(peer)) => println!("🖥️ Controlling {peer}."),
+        Some(None) => println!("🖥️ Control is back on this computer."),
+        None => bail!("The screen did not change: no other connected screen is available."),
     }
     Ok(())
 }
@@ -950,6 +991,9 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
                     .spawn()
                 {
                     Ok(child) => {
+                        if wait_for(Duration::from_secs(3), || query_status().ok()).is_none() {
+                            bail!("manguesechee-agent was started but does not answer");
+                        }
                         println!(
                             "✓ Spawned manguesechee-agent directly (PID: {}).",
                             child.id()
@@ -965,30 +1009,30 @@ fn cmd_daemon(sub: DaemonCommands) -> Result<()> {
         DaemonCommands::Stop => {
             println!("Stopping manguesechee-agent daemon…");
             let _ = send_command(&GuiCommand::Shutdown);
+            // Fails for an agent that systemd does not manage; the PID decides.
             let _ = Command::new("systemctl")
                 .args(["--user", "stop", "manguesechee-agent"])
                 .status();
-            std::thread::sleep(Duration::from_millis(400));
-            let (alive, _) = daemon_alive();
-            if !alive {
-                println!("✓ Daemon stopped.");
-            } else {
-                println!("⚠ Daemon stop requested.");
+            if wait_for(Duration::from_secs(3), || (!daemon_alive().0).then_some(())).is_none() {
+                bail!("The daemon is still running.");
             }
+            println!("✓ Daemon stopped.");
         }
 
         DaemonCommands::Restart => {
             println!("Restarting manguesechee-agent daemon…");
-            let _ = Command::new("systemctl")
+            let status = Command::new("systemctl")
                 .args(["--user", "restart", "manguesechee-agent"])
-                .status();
-            std::thread::sleep(Duration::from_millis(800));
-            let (alive, pid) = daemon_alive();
-            if alive {
-                println!("✓ Daemon restarted (PID: {}).", pid.unwrap_or(0));
-            } else {
-                println!("⚠ Daemon restarting…");
+                .status()
+                .context("cannot run systemctl")?;
+            if !status.success() {
+                bail!("systemctl could not restart manguesechee-agent");
             }
+            if wait_for(Duration::from_secs(5), || query_status().ok()).is_none() {
+                bail!("The daemon restarted but does not answer.");
+            }
+            let pid = daemon_alive().1.unwrap_or(0);
+            println!("✓ Daemon restarted (PID: {pid}).");
         }
 
         DaemonCommands::Status => {
@@ -1046,13 +1090,7 @@ fn cmd_send_file(path: &Path) -> Result<()> {
         .canonicalize()
         .with_context(|| format!("Could not resolve path: {}", path.display()))?;
 
-    if matches!(
-        query_status(),
-        Ok(AgentEvent::Status {
-            connected_to: Some(_),
-            ..
-        })
-    ) {
+    if has_peer(query_status(), daemon_alive().0)? {
         return send_connected(canonical);
     }
     let uri = manguesechee_core::files::path_to_file_uri(&canonical);
@@ -1105,6 +1143,16 @@ fn cmd_send_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Staging locally is only right when there is certainly nobody to send to.
+fn has_peer(status: Result<AgentEvent>, agent_alive: bool) -> Result<bool> {
+    match status {
+        Ok(AgentEvent::Status { connected_to, .. }) => Ok(connected_to.is_some()),
+        Ok(_) => bail!("unexpected agent response"),
+        Err(_) if !agent_alive => Ok(false),
+        Err(e) => Err(e.context("cannot tell whether a peer is connected")),
+    }
+}
+
 fn send_connected(path: PathBuf) -> Result<()> {
     let mut stream = connect_ipc()?;
     writeln!(
@@ -1147,6 +1195,31 @@ fn read_delivery(reader: impl BufRead) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_status_has_one_shape() {
+        for running in [false, true] {
+            let value = status_json(running, None, None);
+            let mut keys: Vec<_> = value.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["pid", "running", "status"]);
+        }
+    }
+
+    #[test]
+    fn an_unanswered_agent_is_not_an_absent_peer() {
+        assert!(has_peer(Err(anyhow::anyhow!("timeout")), true).is_err());
+        assert!(!has_peer(Err(anyhow::anyhow!("no socket")), false).unwrap());
+    }
+
+    #[test]
+    fn connect_reports_only_the_requested_peer() {
+        let other = ipc::PeerInfo::new("a", "a:1", true, true, "right");
+        assert!(connect_outcome("b:1", &[other], false, None).is_none());
+        assert!(connect_outcome("b:1", &[], false, Some("to b:1 failed"))
+            .unwrap()
+            .is_err());
+    }
     #[test]
     fn delivery_requires_matching_receiver_acknowledgment() {
         let status = |id: &str, received| {

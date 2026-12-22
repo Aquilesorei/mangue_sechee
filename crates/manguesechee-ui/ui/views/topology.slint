@@ -180,7 +180,7 @@ export component TopologyView inherits VerticalBox {
                             Button { text: "Up +2"; clicked => { root.save-topology-grid(root.peer-addr-at(0, 1), 0, 2); } }
                         }
                     }
-                    slot-top-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(0, 1), 0, 1); root.save-topology("above"); } }
+                    slot-top-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(0, 1), 0, 1); } }
                 }
 
                 // Slot (1, 1): Top-Right Diagonal
@@ -282,7 +282,7 @@ export component TopologyView inherits VerticalBox {
                             Button { text: "To Right"; clicked => { root.save-topology-grid(root.peer-addr-at(-1, 0), 1, 0); } }
                         }
                     }
-                    slot-l1-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(-1, 0), -1, 0); root.save-topology("left"); } }
+                    slot-l1-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(-1, 0), -1, 0); } }
                 }
 
                 // Slot (0, 0): THIS MACHINE (PRIMARY WORKSTATION MONITOR)
@@ -386,7 +386,7 @@ export component TopologyView inherits VerticalBox {
                             Button { text: "Stack"; clicked => { root.save-topology-grid(root.peer-addr-at(1, 0), 2, 0); } }
                         }
                     }
-                    slot-r1-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(1, 0), 1, 0); root.save-topology("right"); } }
+                    slot-r1-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(1, 0), 1, 0); } }
                 }
 
                 // Slot (2, 0): Far Right (Stacked 2)
@@ -488,7 +488,7 @@ export component TopologyView inherits VerticalBox {
                             Button { text: "Down -2"; clicked => { root.save-topology-grid(root.peer-addr-at(0, -1), 0, -2); } }
                         }
                     }
-                    slot-bot-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(0, -1), 0, -1); root.save-topology("below"); } }
+                    slot-bot-touch := TouchArea { clicked => { root.save-topology-grid(root.peer-addr-at(0, -1), 0, -1); } }
                 }
 
                 // Slot (1, -1): Bottom-Right Diagonal

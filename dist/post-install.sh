@@ -8,28 +8,34 @@ source "$(dirname "${BASH_SOURCE[0]}")/agent-service.sh"
 
 # ── 1. Identify Target User ──────────────────────────────────────────────────
 
+# Only the account that explicitly asked for the installation is configured:
+# guessing one on a shared machine would grant input access to a stranger.
 find_target_user() {
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         echo "$SUDO_USER"
-        return
+    elif [[ -n "${PKEXEC_UID:-}" && "$PKEXEC_UID" -ne 0 ]]; then
+        id -nu "$PKEXEC_UID"
     fi
-    local logged_user
-    logged_user=$(loginctl list-users --no-legend 2>/dev/null | awk '$1 >= 1000 {print $2; exit}' || true)
-    if [[ -n "$logged_user" ]]; then
-        echo "$logged_user"
-        return
-    fi
-    getent passwd | awk -F: '$3 >= 1000 && $3 < 65000 {print $1; exit}'
+}
+
+PROBLEMS=0
+problem() {
+    echo "    ✗ $*" >&2
+    PROBLEMS=$((PROBLEMS + 1))
 }
 
 TARGET_USER=$(find_target_user)
+FIRST_INSTALL=false
 if [[ -z "$TARGET_USER" ]]; then
-    echo "Warning: Could not identify non-root user. Skipping user-specific configurations."
+    echo "No requesting user. Each desktop user who wants Manguesechee runs:"
+    echo "    sudo usermod -aG input,uinput \"\$USER\"    # then sign in again"
+    echo "    systemctl --user enable --now manguesechee-agent"
     TARGET_UID=""
     TARGET_HOME=""
 else
-    TARGET_UID=$(id -u "$TARGET_USER" 2>/dev/null || echo "1000")
+    TARGET_UID=$(id -u "$TARGET_USER")
     TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+    [[ -f "$TARGET_HOME/.config/manguesechee/config.toml" ]] || FIRST_INSTALL=true
     echo "==> Configuring for user: $TARGET_USER (uid=$TARGET_UID)"
 fi
 
@@ -44,25 +50,23 @@ if [[ -n "$TARGET_USER" ]]; then
         echo "==> Adding $TARGET_USER to input and uinput groups…"
         groupadd -f input  2>/dev/null || true
         groupadd -f uinput 2>/dev/null || true
-        usermod -aG input,uinput "$TARGET_USER"
-        echo "    ✓ Added $TARGET_USER to groups: input, uinput"
+        if usermod -aG input,uinput "$TARGET_USER"; then
+            echo "    ✓ Added $TARGET_USER to groups: input, uinput"
+        else
+            problem "could not add $TARGET_USER to the input and uinput groups"
+        fi
     fi
 fi
 
 # ── 3. Udev and Kernel Modules ───────────────────────────────────────────────
 
-echo "==> Configuring udev and persistent uinput module…"
-if [[ -f /usr/lib/udev/rules.d/99-manguesechee.rules ]]; then
-    cp -f /usr/lib/udev/rules.d/99-manguesechee.rules /etc/udev/rules.d/70-manguesechee.rules 2>/dev/null || true
-    cp -f /usr/lib/udev/rules.d/99-manguesechee.rules /etc/udev/rules.d/99-manguesechee.rules 2>/dev/null || true
-fi
-udevadm control --reload-rules 2>/dev/null || true
-udevadm trigger --subsystem-match=input 2>/dev/null || true
-udevadm trigger --subsystem-match=misc 2>/dev/null || true
-
-modprobe uinput 2>/dev/null || true
-mkdir -p /etc/modules-load.d
-echo "uinput" > /etc/modules-load.d/uinput.conf
+echo "==> Loading udev rules and the uinput module…"
+# The package ships the rules and modules-load entry under /usr/lib.
+remove_legacy_copies
+udevadm control --reload-rules || problem "could not reload udev rules"
+udevadm trigger --subsystem-match=input || problem "could not apply udev rules to input devices"
+udevadm trigger --subsystem-match=misc || problem "could not apply udev rules to uinput"
+modprobe uinput || problem "could not load the uinput module"
 
 # Grant immediate read/write permissions
 chmod 0660 /dev/uinput 2>/dev/null || true
@@ -76,25 +80,26 @@ echo "    ✓ udev rules applied, permissions granted, and uinput persistent"
 
 # ── 4. Firewall (Ports 24800/tcp and 5353/udp) ───────────────────────────────
 
-if command -v firewall-cmd &>/dev/null; then
-    if firewall-cmd --query-port=24800/tcp &>/dev/null && firewall-cmd --query-port=5353/udp &>/dev/null; then
-        echo "    ✓ Firewall ports 24800/tcp and 5353/udp already open"
-    else
-        echo "==> Opening ports in firewalld…"
-        firewall-cmd --permanent --add-port=24800/tcp --quiet 2>/dev/null || true
-        firewall-cmd --permanent --add-port=5353/udp  --quiet 2>/dev/null || true
-        firewall-cmd --reload --quiet 2>/dev/null || true
-        echo "    ✓ firewalld: opened 24800/tcp and 5353/udp"
+if command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; then
+    opened=false
+    for port in 24800/tcp 5353/udp; do
+        if firewall-cmd --permanent --query-port="$port" &>/dev/null; then
+            continue
+        fi
+        if firewall-cmd --permanent --add-port="$port" --quiet; then
+            opened=true
+        else
+            problem "could not open $port in firewalld"
+        fi
+    done
+    if [[ "$opened" == true ]]; then
+        firewall-cmd --reload --quiet || problem "could not reload firewalld"
     fi
 elif command -v ufw &>/dev/null; then
-    if ufw status 2>/dev/null | grep -q "24800/tcp"; then
-        echo "    ✓ ufw ports already configured"
-    else
-        echo "==> Opening ports in ufw…"
-        ufw allow 24800/tcp >/dev/null 2>&1 || true
-        ufw allow 5353/udp  >/dev/null 2>&1 || true
-        echo "    ✓ ufw: opened 24800/tcp and 5353/udp"
-    fi
+    for port in 24800/tcp 5353/udp; do
+        # `ufw allow` is idempotent.
+        ufw allow "$port" >/dev/null || problem "could not open $port in ufw"
+    done
 fi
 
 # Clipboard utilities are declared by the package. Package hooks run under the
@@ -148,49 +153,39 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_UID" ]]; then
     migrate_legacy_agent_unit /etc/systemd/user/manguesechee-agent.service "$TARGET_HOME"
     migrate_legacy_agent_unit "$TARGET_HOME/.config/systemd/user/manguesechee-agent.service.d/override.conf" "$TARGET_HOME" \
         runuser -u "$TARGET_USER" --
-    loginctl enable-linger "$TARGET_USER" 2>/dev/null || true
+    if [[ "$FIRST_INSTALL" == true ]]; then
+        loginctl enable-linger "$TARGET_USER" || problem "could not enable lingering for $TARGET_USER"
+    fi
     user_systemctl() {
         runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user "$@"
     }
-    if user_systemctl daemon-reload && user_systemctl enable manguesechee-agent && user_systemctl restart manguesechee-agent &&
+    # An upgrade restarts a running agent but never re-enables one that the
+    # user turned off.
+    start_agent() {
+        user_systemctl daemon-reload || return 1
+        if [[ "$FIRST_INSTALL" == true ]]; then
+            user_systemctl enable manguesechee-agent && user_systemctl restart manguesechee-agent || return 1
+        else
+            user_systemctl try-restart manguesechee-agent || return 1
+            user_systemctl is-active --quiet manguesechee-agent || return 0
+        fi
         agent_pid=$(user_systemctl show -p MainPID --value manguesechee-agent) &&
-        [[ "/proc/$agent_pid/exe" -ef /usr/bin/manguesechee-agent ]]; then
-        echo "    ✓ manguesechee-agent service restarted"
+            [[ "/proc/$agent_pid/exe" -ef /usr/bin/manguesechee-agent ]]
+    }
+    if start_agent; then
+        echo "    ✓ manguesechee-agent service up to date"
     else
-        echo "    The installed agent could not be verified. In your desktop session, run:" >&2
-        echo "    systemctl --user daemon-reload && systemctl --user restart manguesechee-agent" >&2
+        problem "the installed agent could not be verified. In your desktop session, run: systemctl --user daemon-reload && systemctl --user restart manguesechee-agent"
     fi
 fi
 
 # ── 8. Desktop Autostart (UI & System Tray) ──────────────────────────────────
 
-echo "==> Configuring desktop autostart for UI and system tray…"
-mkdir -p /etc/xdg/autostart
-if [[ -f /usr/share/manguesechee/manguesechee-autostart.desktop ]]; then
-    cp -f /usr/share/manguesechee/manguesechee-autostart.desktop /etc/xdg/autostart/manguesechee-ui.desktop 2>/dev/null || true
-elif [[ -f "$(dirname "${BASH_SOURCE[0]}")/manguesechee-autostart.desktop" ]]; then
-    cp -f "$(dirname "${BASH_SOURCE[0]}")/manguesechee-autostart.desktop" /etc/xdg/autostart/manguesechee-ui.desktop 2>/dev/null || true
-else
-    cat > /etc/xdg/autostart/manguesechee-ui.desktop << 'EOF'
-[Desktop Entry]
-Type=Application
-Name=Manguesechee Tray
-GenericName=Software KVM
-Comment=Manguesechee KVM system tray service
-Exec=manguesechee-ui --tray
-Icon=manguesechee
-Categories=Utility;System;
-Keywords=kvm;input;remote;keyboard;mouse;
-StartupNotify=false
-X-GNOME-Autostart-enabled=true
-X-KDE-autostart-after=panel
-X-MATE-Autostart-Delay=2
-EOF
-fi
-chmod 644 /etc/xdg/autostart/manguesechee-ui.desktop 2>/dev/null || true
+# The system-wide entry is a package file under /etc/xdg/autostart; the package
+# manager keeps local edits to it.
 
 # User-level autostart entry for the active desktop user (only if not already present)
-if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" ]]; then
+if [[ "$FIRST_INSTALL" == true && -f /etc/xdg/autostart/manguesechee-ui.desktop ]]; then
     USER_AUTOSTART="$TARGET_HOME/.config/autostart"
     runuser -u "$TARGET_USER" -- mkdir -p "$USER_AUTOSTART"
     if [[ ! -f "$USER_AUTOSTART/manguesechee-ui.desktop" ]]; then
@@ -209,5 +204,10 @@ echo "    ✓ Desktop and icon caches refreshed"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+if [[ "$PROBLEMS" -gt 0 ]]; then
+    echo " Manguesechee is installed, but $PROBLEMS setup step(s) failed (see above)."
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    exit 1
+fi
 echo " Manguesechee is ready to use!"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

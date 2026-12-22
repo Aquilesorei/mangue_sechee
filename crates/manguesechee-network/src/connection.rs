@@ -1,6 +1,7 @@
 //! Helpers for establishing inbound and outbound TCP connections.
 
-use anyhow::{ensure, Context};
+use anyhow::Context;
+pub use manguesechee_core::files::normalize_address;
 use socket2::{Domain, Socket, Type};
 use std::net::{Ipv6Addr, SocketAddr};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,33 +24,6 @@ pub async fn listen(port: u16) -> anyhow::Result<TcpListener> {
     TcpListener::bind(("0.0.0.0", port))
         .await
         .context("failed to bind IPv4 listener")
-}
-
-pub fn normalize_address(address: &str) -> anyhow::Result<String> {
-    let address = address.trim();
-    if let Ok(socket) = address.parse::<SocketAddr>() {
-        ensure!(socket.port() != 0, "peer port must be nonzero");
-        if let SocketAddr::V6(ipv6) = socket {
-            ensure!(
-                !ipv6.ip().is_unicast_link_local() || ipv6.scope_id() != 0,
-                "IPv6 link-local addresses require an interface index, such as [fe80::1%2]:24800"
-            );
-        }
-        return Ok(socket.to_string());
-    }
-    if let Ok(ip) = address.parse::<Ipv6Addr>() {
-        return normalize_address(&SocketAddr::from((ip, 24800)).to_string());
-    }
-
-    let (host, port) = address.split_once(':').unwrap_or((address, "24800"));
-    ensure!(
-        !host.is_empty()
-            && !host.contains(['[', ']', '%'])
-            && !host.contains(char::is_whitespace)
-            && port.parse::<u16>().is_ok_and(|p| p != 0),
-        "invalid peer address; use host:port or [IPv6]:port"
-    );
-    Ok(format!("{host}:{port}"))
 }
 
 pub async fn connect(addr: &str) -> anyhow::Result<TcpTransport> {

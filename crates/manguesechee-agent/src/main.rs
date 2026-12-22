@@ -15,6 +15,7 @@
 //!   --width     <px>        Screen width    (default from config: 1920)
 //!   --height    <px>        Screen height   (default from config: 1080)
 
+mod capture;
 mod client;
 mod clipboard;
 mod discovery;
@@ -22,6 +23,7 @@ mod edge;
 mod file_clipboard;
 mod file_transfer;
 mod ipc_server;
+mod peers;
 mod routing;
 mod server;
 mod session;
@@ -31,7 +33,6 @@ use manguesechee_core::config;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
-use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 struct AgentIdentity {
@@ -54,11 +55,17 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     clipboard::ensure_display_env();
 
+    // One agent per user: taken before anything is written.
+    let _pid_guard = ipc_server::PidGuard::acquire()?;
     let cfg = config::ensure_default().context("load config")?;
     let args: Vec<String> = std::env::args().collect();
-    let opts = parse_args(&args, &cfg);
+    let opts = parse_args(&args, &cfg)?;
 
-    let identity = resolve_identity(&cfg);
+    let identity = AgentIdentity {
+        name: cfg.device.name.clone(),
+        id: cfg.device.id.clone(),
+        display_name: cfg.device.display_name.clone(),
+    };
 
     info!(
         name    = %identity.name,
@@ -69,11 +76,11 @@ async fn main() -> anyhow::Result<()> {
         "manguesechee-agent starting"
     );
 
-    let _pid_guard = ipc_server::PidGuard::write().context("write PID file")?;
-
+    file_clipboard::remove_interrupted_receives();
     let known_store = session::load_known_peers().unwrap_or_default();
     let initial_peers = build_initial_peers(&cfg, &known_store);
 
+    let shutdown = Arc::new(tokio::sync::Notify::new());
     let ipc_state: ipc_server::SharedState =
         Arc::new(std::sync::Mutex::new(ipc_server::AgentState {
             local_name: identity.name.clone(),
@@ -86,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
             peers: initial_peers,
             cursor_locked: cfg.input.cursor_locked,
             edge_delay_ms: cfg.input.switch_delay_ms,
+            shutdown: shutdown.clone(),
             ..Default::default()
         }));
 
@@ -94,18 +102,20 @@ async fn main() -> anyhow::Result<()> {
         tokio::sync::broadcast::channel::<manguesechee_core::protocol::Message>(16);
 
     let router = routing::spawn(&opts, &cfg, ipc_state.clone());
-    ipc_state.lock().unwrap().router = Some(router);
-    spawn_ipc_server(
+    ipc_state.lock().unwrap().router = Some(router.clone());
+    let ipc = tokio::spawn(ipc_server::run(
         Arc::clone(&ipc_state),
         connect_tx.clone(),
         broadcast_tx.clone(),
-    );
-    spawn_discovery(
-        identity.clone(),
+    ));
+    tokio::spawn(discovery::run(
+        identity.name.clone(),
+        identity.id.clone(),
         opts.port,
         Arc::clone(&ipc_state),
+        connect_tx.clone(),
         broadcast_tx.clone(),
-    );
+    ));
 
     let listener = manguesechee_network::listen(opts.port)
         .await
@@ -121,31 +131,57 @@ async fn main() -> anyhow::Result<()> {
 
     if cfg.input.enabled {
         let mut addresses = std::collections::BTreeSet::new();
-        addresses.extend(opts.peer_addr);
+        addresses.extend(opts.peer_addr.clone());
         addresses.extend(cfg.peers.iter().filter_map(|p| p.address.clone()));
         for addr in addresses {
             let _ = connect_tx.send(addr);
         }
     }
 
-    server::run(
+    let server = server::run(
         listener,
-        identity.name,
-        identity.id,
-        identity.display_name,
-        opts.screen_width,
-        opts.screen_height,
-        opts.port,
-        Arc::clone(&ipc_state),
-        connect_tx,
-        broadcast_tx,
-    )
-    .await;
+        server::Local {
+            name: identity.name,
+            id: identity.id,
+            screen: (opts.screen_width, opts.screen_height),
+            port: opts.port,
+            state: Arc::clone(&ipc_state),
+            connect_tx,
+            broadcast_tx,
+        },
+    );
 
-    Ok(())
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    // Losing an essential task must end the process so that it gets restarted.
+    let outcome = tokio::select! {
+        _ = server => Err(anyhow::anyhow!("listener stopped")),
+        ipc = ipc => Err(ipc
+            .context("IPC task failed")
+            .and_then(|r| r)
+            .err()
+            .unwrap_or_else(|| anyhow::anyhow!("IPC server stopped"))),
+        _ = router.closed() => Err(anyhow::anyhow!("input router stopped")),
+        _ = shutdown.notified() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+        signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
+    };
+    // Closes every peer socket. Returning drops the tasks and their resources.
+    let _ = router.send(routing::Command::Release);
+    ipc_state.lock().unwrap().sessions.live.clear();
+    outcome
 }
 
-fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
+fn number<T: std::str::FromStr + Default + PartialEq>(
+    option: &str,
+    value: Option<&String>,
+) -> anyhow::Result<T> {
+    value
+        .and_then(|v| v.parse::<T>().ok())
+        .filter(|v| *v != T::default())
+        .with_context(|| format!("{option} requires a nonzero number in range"))
+}
+
+fn parse_args(args: &[String], cfg: &config::Config) -> anyhow::Result<Opts> {
     let mut port = cfg.network.port;
     let mut peer_addr = None;
     let mut mouse_path = cfg.input.mouse_device.as_deref().map(PathBuf::from);
@@ -158,9 +194,7 @@ fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
         match args[i].as_str() {
             "--port" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    port = v.parse().unwrap_or(port);
-                }
+                port = number("--port", args.get(i))?;
             }
             "--connect" => {
                 i += 1;
@@ -176,15 +210,11 @@ fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
             }
             "--width" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    cli_width = v.parse().ok();
-                }
+                cli_width = Some(number("--width", args.get(i))?);
             }
             "--height" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    cli_height = v.parse().ok();
-                }
+                cli_height = Some(number("--height", args.get(i))?);
             }
             _ => {}
         }
@@ -218,32 +248,16 @@ fn parse_args(args: &[String], cfg: &config::Config) -> Opts {
 
     let peer_addr = peer_addr.or_else(|| cfg.peers.iter().find_map(|p| p.address.clone()));
 
-    Opts {
+    anyhow::ensure!(port != 0, "network.port must be between 1 and 65535");
+
+    Ok(Opts {
         port,
         peer_addr,
         mouse_path,
         keyboard_path,
         screen_width,
         screen_height,
-    }
-}
-
-fn resolve_identity(cfg: &config::Config) -> AgentIdentity {
-    let id = if cfg.device.id.trim().is_empty() {
-        let new_id = Uuid::new_v4().to_string();
-        let mut updated = cfg.clone();
-        updated.device.id = new_id.clone();
-        let _ = config::save(&updated);
-        new_id
-    } else {
-        cfg.device.id.clone()
-    };
-
-    AgentIdentity {
-        name: cfg.device.name.clone(),
-        id,
-        display_name: cfg.device.display_name.clone(),
-    }
+    })
 }
 
 fn build_initial_peers(
@@ -260,6 +274,7 @@ fn build_initial_peers(
                 let (gx, gy) = p.coordinates();
                 let disp = p.effective_display_name();
                 manguesechee_core::ipc::PeerInfo {
+                    id: p.id.clone(),
                     name: p.id.clone(),
                     display_name: disp,
                     address,
@@ -274,35 +289,29 @@ fn build_initial_peers(
         .collect()
 }
 
-fn spawn_ipc_server(
+/// Releases the address reservation however the connection loop ends.
+struct Attempt {
     state: ipc_server::SharedState,
-    connect_tx: tokio::sync::mpsc::UnboundedSender<String>,
-    broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
-) {
-    tokio::spawn(async move {
-        if let Err(e) = ipc_server::run(state, connect_tx, broadcast_tx).await {
-            tracing::error!("IPC server: {e:#}");
-        }
-    });
+    address: String,
+    epoch: u64,
 }
 
-fn spawn_discovery(
-    identity: AgentIdentity,
-    port: u16,
-    state: ipc_server::SharedState,
-    broadcast_tx: tokio::sync::broadcast::Sender<manguesechee_core::protocol::Message>,
-) {
-    tokio::spawn(async move {
-        discovery::run(
-            identity.name,
-            identity.id,
-            identity.display_name,
-            port,
-            state,
-            broadcast_tx,
-        )
-        .await;
-    });
+impl Attempt {
+    fn wanted(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        !s.disconnect_requested
+            && s.epoch == self.epoch
+            && s.peers.iter().any(|p| p.address == self.address)
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        if s.attempts.get(&self.address) == Some(&self.epoch) {
+            s.attempts.remove(&self.address);
+        }
+    }
 }
 
 fn spawn_connect_manager(
@@ -321,50 +330,61 @@ fn spawn_connect_manager(
                     continue;
                 }
             };
-            {
+            let epoch = {
                 let mut s = state.lock().unwrap();
-                if s.disconnect_requested || !s.attempts.insert(addr.clone()) {
+                if s.disconnect_requested || s.attempts.contains_key(&addr) {
                     tracing::debug!("ignoring duplicate connection request to {addr}");
                     continue;
                 }
-            }
+                let epoch = s.epoch;
+                s.attempts.insert(addr.clone(), epoch);
+                epoch
+            };
 
             let ident = identity.clone();
-            let state = Arc::clone(&state);
+            let attempt = Attempt {
+                state: Arc::clone(&state),
+                address: addr,
+                epoch,
+            };
             let b_tx = broadcast_tx.clone();
             tokio::spawn(async move {
-                let should_retry = || {
-                    let s = state.lock().unwrap();
-                    !s.disconnect_requested && s.peers.iter().any(|p| p.address == addr)
-                };
+                let addr = &attempt.address;
                 loop {
                     info!("Starting controller connection to {addr}");
-                    if let Err(e) = client::connect_to(
-                        &addr,
-                        ident.name.clone(),
-                        ident.id.clone(),
-                        ident.display_name.clone(),
+                    let display_name = attempt.state.lock().unwrap().local_display_name.clone();
+                    let mut delay = 3;
+                    let target = client::Target {
+                        addr,
+                        local_name: ident.name.clone(),
+                        local_id: ident.id.clone(),
+                        local_display_name: display_name,
                         local_port,
-                        Arc::clone(&state),
-                        b_tx.clone(),
-                    )
-                    .await
+                        epoch,
+                    };
+                    if let Err(e) =
+                        client::connect_to(target, Arc::clone(&attempt.state), b_tx.clone()).await
                     {
-                        tracing::error!("controller session to {addr} failed: {e:#}");
-                        state.lock().unwrap().last_error =
-                            Some(format!("Connection to {addr} failed: {e}"));
+                        if e.is::<session::Duplicate>() {
+                            // Another address of this machine is in use.
+                            tracing::debug!("{addr}: {e}");
+                            delay = 30;
+                        } else {
+                            tracing::error!("controller session to {addr} failed: {e:#}");
+                            attempt.state.lock().unwrap().last_error =
+                                Some(format!("Connection to {addr} failed: {e}"));
+                        }
                     }
 
-                    if !should_retry() {
+                    if !attempt.wanted() {
                         break;
                     }
-                    info!("will retry controller connection to {addr} in 3 seconds…");
-                    tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-                    if !should_retry() {
+                    info!("will retry controller connection to {addr} in {delay} seconds…");
+                    tokio::time::sleep(tokio::time::Duration::from_secs(delay)).await;
+                    if !attempt.wanted() {
                         break;
                     }
                 }
-                state.lock().unwrap().attempts.remove(&addr);
             });
         }
     });
@@ -372,3 +392,18 @@ fn spawn_connect_manager(
 
 #[cfg(test)]
 mod integration_tests;
+
+#[cfg(test)]
+mod argument_tests {
+    #[test]
+    fn zero_and_garbage_are_rejected() {
+        for bad in ["0", "x", "70000"] {
+            let value = bad.to_owned();
+            assert!(
+                super::number::<u16>("--port", Some(&value)).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(super::number::<u32>("--width", None).is_err());
+    }
+}

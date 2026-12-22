@@ -362,6 +362,7 @@ mod tests {
     fn test_five_laptop_spatial_navigation() {
         let peers = vec![
             crate::ipc::PeerInfo {
+                id: String::new(),
                 name: "Laptop-Right1".into(),
                 display_name: "Sleepy Penguin".into(),
                 address: "192.168.1.11:24800".into(),
@@ -372,6 +373,7 @@ mod tests {
                 grid_y: 0,
             },
             crate::ipc::PeerInfo {
+                id: String::new(),
                 name: "Laptop-Right2".into(),
                 display_name: "Angry Potato".into(),
                 address: "192.168.1.12:24800".into(),
@@ -382,6 +384,7 @@ mod tests {
                 grid_y: 0,
             },
             crate::ipc::PeerInfo {
+                id: String::new(),
                 name: "Laptop-Left".into(),
                 display_name: "Peach".into(),
                 address: "192.168.1.13:24800".into(),
@@ -392,6 +395,7 @@ mod tests {
                 grid_y: 0,
             },
             crate::ipc::PeerInfo {
+                id: String::new(),
                 name: "Laptop-Top".into(),
                 display_name: "Quantum Toaster".into(),
                 address: "192.168.1.14:24800".into(),
@@ -402,6 +406,7 @@ mod tests {
                 grid_y: 1,
             },
             crate::ipc::PeerInfo {
+                id: String::new(),
                 name: "Laptop-Bottom".into(),
                 display_name: "Tiny Dragon".into(),
                 address: "192.168.1.15:24800".into(),

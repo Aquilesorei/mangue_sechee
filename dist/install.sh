@@ -14,22 +14,15 @@ DIST_DIR="$REPO_ROOT/dist"
 source "$DIST_DIR/platform.sh"
 
 FORMAT=auto
-mode=auto
 for arg in "$@"; do
   case "$arg" in
     auto|deb|rpm|--deb|--rpm) FORMAT="${arg#--}" ;;
-    --update) mode=update ;;
-    --force) mode=install ;;
+    --update|--force) ;;  # the same package installation either way
     *) echo "Usage: $0 [--deb|--rpm] [--update|--force]" >&2; exit 1 ;;
   esac
 done
 if [[ "$FORMAT" == auto ]]; then
   FORMAT=$(package_format)
-fi
-
-# APT also handles upgrades of locally built packages.
-if [[ "$FORMAT" == rpm && "$mode" == update ]]; then
-  exec "$DIST_DIR/update.sh"
 fi
 
 # ── Check we're running as root (needed for package install) ──────────────────

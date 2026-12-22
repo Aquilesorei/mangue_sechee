@@ -153,7 +153,7 @@ impl ksni::Tray for ManguesecheeTray {
         // 2. Live Connection Status line (display only)
         let status_label = if !self.is_service_running {
             "Status: Service Stopped".into()
-        } else if let Some(ref peer) = self.connected_to {
+        } else if let Some(peer) = self.connected_to.as_ref().filter(|_| self.is_forwarding) {
             let friendly = self
                 .peers
                 .iter()
@@ -215,24 +215,20 @@ impl ksni::Tray for ManguesecheeTray {
             label: lock_label.into(),
             checked: locked,
             enabled: self.is_service_running,
-            activate: Box::new(move |this: &mut Self| {
-                let new_lock = !this.cursor_locked;
-                this.cursor_locked = new_lock;
-                send_tray_ipc(ipc::GuiCommand::SetCursorLock { locked: new_lock });
-                if let Ok(mut cfg) = manguesechee_core::config::load() {
-                    cfg.input.cursor_locked = new_lock;
-                    let _ = manguesechee_core::config::save(&cfg);
-                }
+            activate: Box::new(move |_: &mut Self| {
+                let new_lock = !locked;
                 let w_clone = w_lock.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = w_clone.upgrade() {
-                        w.set_cursor_locked(new_lock);
-                        w.set_settings_feedback(if new_lock {
-                            "🔒 Cursor locked to local screen".into()
-                        } else {
-                            "🔓 Cursor unlocked — edge switching enabled".into()
-                        });
-                    }
+                // The next status poll refreshes the checkmark.
+                std::thread::spawn(move || {
+                    let message =
+                        match ipc::request(&ipc::GuiCommand::SetCursorLock { locked: new_lock }) {
+                            Ok(_) if new_lock => "🔒 Cursor locked to local screen".into(),
+                            Ok(_) => "🔓 Cursor unlocked — edge switching enabled".into(),
+                            Err(e) => format!("{e:#}"),
+                        };
+                    let _ = w_clone.upgrade_in_event_loop(move |w| {
+                        w.set_settings_feedback(message.into());
+                    });
                 });
             }),
             ..Default::default()
@@ -255,9 +251,7 @@ impl ksni::Tray for ManguesecheeTray {
             items.push(MenuItem::Standard(StandardItem {
                 label: "🔄 Restart Daemon".into(),
                 activate: Box::new(|_this: &mut Self| {
-                    let _ = std::process::Command::new("systemctl")
-                        .args(["--user", "restart", "manguesechee-agent"])
-                        .spawn();
+                    systemctl("restart");
                 }),
                 ..Default::default()
             }));
@@ -265,11 +259,8 @@ impl ksni::Tray for ManguesecheeTray {
                 label: "⏹ Stop Daemon".into(),
                 activate: Box::new(|this: &mut Self| {
                     send_tray_ipc(ipc::GuiCommand::Shutdown);
-                    let _ = std::process::Command::new("systemctl")
-                        .args(["--user", "stop", "manguesechee-agent"])
-                        .spawn();
-                    this.is_service_running = false;
-                    this.status_text = "Service Stopped".into();
+                    systemctl("stop");
+                    this.status_text = "Stopping…".into();
                 }),
                 ..Default::default()
             }));
@@ -277,10 +268,7 @@ impl ksni::Tray for ManguesecheeTray {
             items.push(MenuItem::Standard(StandardItem {
                 label: "▶ Start Daemon".into(),
                 activate: Box::new(|this: &mut Self| {
-                    let _ = std::process::Command::new("systemctl")
-                        .args(["--user", "start", "manguesechee-agent"])
-                        .spawn();
-                    this.is_service_running = true;
+                    systemctl("start");
                     this.status_text = "Starting…".into();
                 }),
                 ..Default::default()
@@ -305,11 +293,22 @@ impl ksni::Tray for ManguesecheeTray {
     }
 }
 
-fn send_tray_ipc(cmd: ipc::GuiCommand) {
-    use std::io::Write;
-    if let Ok(mut s) = std::os::unix::net::UnixStream::connect(ipc::socket_path()) {
-        if let Ok(j) = serde_json::to_string(&cmd) {
-            let _ = s.write_all(format!("{j}\n").as_bytes());
+/// Menu callbacks must not block, and children must be reaped.
+fn systemctl(action: &'static str) {
+    std::thread::spawn(move || {
+        let result = std::process::Command::new("systemctl")
+            .args(["--user", action, "manguesechee-agent"])
+            .status();
+        if !result.is_ok_and(|status| status.success()) {
+            warn!("systemctl {action} manguesechee-agent failed");
         }
-    }
+    });
+}
+
+fn send_tray_ipc(cmd: ipc::GuiCommand) {
+    std::thread::spawn(move || {
+        if let Err(e) = ipc::request(&cmd) {
+            warn!("agent command failed: {e:#}");
+        }
+    });
 }

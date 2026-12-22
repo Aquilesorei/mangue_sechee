@@ -1,133 +1,206 @@
 # Manguesechee Usage Guide
 
-This guide covers installing, configuring, and running Manguesechee via its native GUI, system tray, command-line interface (CLI), and desktop widgets.
+Start with [installation](#installation-and-upgrades) and [pairing](#connecting-two-machines). For an existing setup, jump to [shortcuts](#screen-layout-and-shortcuts), [CLI commands](#command-line-reference), [file transfers](#clipboard-and-file-transfers), [desktop integration](#desktop-integration), [configuration](#configuration), or [troubleshooting](#troubleshooting).
 
----
+## Installation and upgrades
 
-## 1. Quick Setup & Installation
-
-### 1.1 Automated Distribution Install (Recommended)
-
-Manguesechee provides an automated packaging and installation script for RPM (Fedora, RHEL) and DEB (Kali Rolling, Pop!_OS, Ubuntu, Debian) based distributions:
+Run the following command from the repository root on each machine. Use `sudo` from the desktop account that will run Manguesechee so the installer can identify the build user and configure the correct user service.
 
 ```sh
 sudo ./dist/install.sh
 ```
 
-On Kali Rolling, run this command from your desktop account using `sudo`. It builds a native Debian package and installs it through APT. To update an existing installation, pull the latest source and run the same command again.
+The [installer](../dist/install.sh) checks for Cargo and Rust 1.92 or newer, installs prerequisites, and runs the locked release build as the invoking user. It detects the package format from the distribution. You can also supply `--deb` or `--rpm`.
 
-The script configures:
-- Compilation of release binaries (`manguesechee-agent`, `manguesechee-ui`, `manguesechee-cli`)
-- Kernel `uinput` driver and udev rules in `/etc/udev/rules.d/99-manguesechee.rules`
-- Adds your current user to the `input` and `uinput` groups
-- Firewall rules (`24800/tcp` for KVM and `5353/udp` for mDNS discovery)
-- Systemd user service (`manguesechee-agent.service`) enabled and started
-- Desktop `.desktop` application entry and icons
+| Distribution | What the installer does |
+|---|---|
+| Kali Rolling, Debian, Ubuntu, Pop!_OS | Builds a DEB for the native architecture and installs or reinstalls it through APT. |
+| Fedora, RHEL | Builds an RPM and installs that exact file through DNF. If the same build identifier is already installed, DNF reinstalls it. |
 
-### 1.2 Manual Compilation
+The [package hook](../dist/post-install.sh) configures the account that requested the installation (`sudo` or `pkexec`): it adds it to the `input` and `uinput` groups, applies the packaged udev rules, and loads the `uinput` kernel module. This gives the account access to physical input events and virtual input devices. Sign out and back in if permissions have not taken effect. When no requesting user is known, the hook configures no account and prints the two commands each desktop user should run.
 
-If building manually from source:
+The hook also sets up the desktop launcher, tray autostart, and the `manguesechee-agent.service` systemd user unit. On the first installation it enables the unit and user lingering. Upgrades restart a running agent but never re-enable one you disabled, and keep your edits to the autostart entry. It opens TCP 24800 and UDP 5353 with firewalld or UFW, and lists any step that failed.
+
+From a terminal in your desktop session, check the agent and open the app without `sudo`.
 
 ```sh
-# Install build dependencies:
-# Kali Rolling / Debian / Ubuntu / Pop!_OS:
-sudo apt install -y build-essential pkg-config libfontconfig-dev libxkbcommon-dev
-# Fedora/RHEL:
-sudo dnf install -y pkgconf-pkg-config fontconfig-devel libxkbcommon-devel
-
-# Build all release binaries
-cargo build --release --workspace
-```
-
-Ensure `/dev/uinput` is accessible:
-```sh
-echo "KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"" | sudo tee /etc/udev/rules.d/99-uinput.rules
-sudo udevadm control --reload-rules && sudo udevadm trigger
-sudo usermod -aG input,uinput $USER
-```
-*(Log out and log back in for group membership to take effect)*.
-
----
-
-## 2. Desktop GUI Walkthrough (`manguesechee-ui`)
-
-Launch the graphical interface via your desktop app launcher or run:
-```sh
+manguesechee-cli daemon status
 manguesechee-ui
 ```
 
-### 2.1 First-Run Wizard
-On first launch, Manguesechee displays a setup wizard:
-1. **Choose Machine Role**: Both (Controller + Peer), Controller Only, or Peer Only.
-2. **Configure Primary Peer**: Enter the target peer IP:port or leave blank to use automatic mDNS LAN discovery.
-3. **Select Initial Layout**: Specify whether the peer screen sits to the Right, Left, Above, or Below.
+### Upgrading an existing installation
 
-### Pairing and upgrades
+Update the source on **both machines** and rerun `sudo ./dist/install.sh`. This also works for a rebuild with the same package version. The installer preserves your saved peers and layout. Restart the desktop app to pick up UI changes.
 
-Install the updated agent on both machines. Open the GUI and connect to the peer. Compare the six-digit codes on both devices, then approve the matching request on each within two minutes. A daemon can remain unattended after the first pairing.
+- `./dist/update.sh` is a shortcut for the same package installation on both package families.
+- The package hook migrates the old standalone service command from the desktop user's `~/.local/bin/manguesechee-agent` to `/usr/bin/manguesechee-agent`. It reloads systemd, restarts the service, and checks the running executable. If verification fails, follow the [service checks](#checking-the-running-agent).
 
-On a headless device, `manguesechee-cli pairings` lists request IDs, codes, and device names. Run `manguesechee-cli approve <request>` or `manguesechee-cli reject <request>` locally. To revoke a device and close its control and file connections, run `manguesechee-cli forget <address>`.
+An existing pairing with a matching device ID and certificate on both sides reconnects without a prompt. If either side has only a legacy pairing without a certificate fingerprint, approve the new request on both machines.
 
-During an upgrade, existing addresses and screen positions are retained. Both agents require fresh approval for legacy pairings. A certificate change requires forgetting the previous pairing and comparing a fresh code. Control and file traffic always require TLS 1.3, including when an older config contains `tls = false`.
+### Running from source
 
-### 2.2 2D Screen Topology Layout
-Navigate to the **Topology** tab:
-- **Visual Canvas**: Displays a 5×3 spatial grid with your machine centered at `(0, 0)`.
-- **Nudge Controls**: Use `[⬅️]`, `[➡️]`, `[⬆️]`, `[⬇️]` to reposition any screen on the integer grid.
-- **Layout Presets**: Instantly apply common setups:
-  - *Dual Right*: Side-by-side secondary display at `(1, 0)`.
-  - *Dual Left*: Secondary display at `(-1, 0)`.
-  - *Laptop Above*: External display perched above laptop at `(0, 1)`.
-  - *Triple Stack*: Multiple displays chained horizontally (`(-1, 0)`, `(0, 0)`, `(1, 0)`).
-- **Live Sync**: Repositioning immediately synchronizes with the peer over network IPC.
+Use Rust 1.92 or newer, Cargo, a C toolchain, `pkg-config`, and the Fontconfig and xkbcommon development headers. On Debian-based systems the build packages are `build-essential`, `pkg-config`, `libfontconfig-dev` (or `libfontconfig1-dev`), and `libxkbcommon-dev`. On Fedora/RHEL use `gcc`, `pkgconf-pkg-config`, `fontconfig-devel`, and `libxkbcommon-devel`. Clipboard helpers include `wl-clipboard` on Wayland and `xclip` on X11.
 
-### 2.3 System Tray & Minimize-to-Tray
-Manguesechee includes a native FreeDesktop StatusNotifierItem system tray:
-- **Left-Click Tray Icon**: Restores and focuses the main window.
-- **Close Button ("X")**: Closing the window hides it to the system tray, keeping background mouse/keyboard forwarding and clipboard sync running.
-- **"📥 Hide to Tray" Button**: Quick action in the top header bar to minimize the GUI.
-- **Right-Click Context Menu**:
-  - `Show Manguesechee`: Restores the GUI window.
-  - `Status: [Ready | Forwarding → ... | Stopped]`: Glanceable live state.
-  - `Connect to Peer ▶`: Submenu listing all discovered LAN peers for 1-click connection.
-  - `Disconnect`: Terminates active remote control session.
-  - `🔒 Cursor Locked (Local Screen)`: Interactive checkmark to pin cursor to local screen.
-  - `🖥️ Switch Screen (Hotkey)`: Hops focus to adjacent screen.
-  - `🔄 Restart Daemon` / `⏹ Stop Daemon` / `▶ Start Daemon`: Controls the background agent.
-  - `Quit Manguesechee`: Gracefully unregisters tray and exits UI process.
+A standalone build requires read access to the physical input devices and write access to `/dev/uinput`. See the [packaged udev rules](../dist/99-manguesechee.rules) for the group and active-session permissions. Run only one agent per user. A second agent for the same user refuses to start.
 
----
-
-## 3. Command-Line Interface (`manguesechee-cli`)
-
-The CLI provides complete, scriptable control over the daemon and active sessions.
-
-### 3.1 Status & Diagnostics
 ```sh
-# Overview of daemon, connection, lock, and peer list
+cargo build --release --workspace --locked
+./target/release/manguesechee-agent
+```
+
+In a second terminal, from the repository root, check the running agent and open the UI.
+
+```sh
+./target/release/manguesechee-cli status
+./target/release/manguesechee-ui
+```
+
+To build a package without installing it, run `./dist/package.sh` with `dpkg-deb` or `rpmbuild` available. The package goes into `dist/` by default. For a separate output directory, use a command such as `./dist/package.sh --rpm /tmp/packages`.
+
+## Connecting two machines
+
+### Using the desktop app
+
+1. Open **Manguesechee** on both computers. The setup wizard appears only when `config.toml` is missing. The installer or a previous agent launch may already have created it. You can change the role, discovery setting, and default peer in **Settings**.
+2. On the computer with your keyboard and mouse, open **Peers**. Choose **Connect** beside a discovered peer, or **+ Connect Machine** to enter an [address](#peer-addresses) and select its screen placement.
+3. Compare the six-digit codes on the two machines. If they match and you initiated the connection, select **Confirm & Pair** on each within two minutes. Use **Reject / Cancel** if the codes differ or the request is unexpected.
+4. In **Screen Topology**, check the placement. With a peer on the right, press **Ctrl+Alt+Right** to switch to it. Press **Ctrl+Alt+Escape** to return immediately.
+
+### Pairing from the terminal
+
+Start the connection on **one** computer. Replace the sample address with the peer's address.
+
+```sh
+manguesechee-cli peers
+manguesechee-cli connect 192.168.1.50:24800
+```
+
+On **each** machine, run `manguesechee-cli pairings`. Each line contains a local request ID, a six-digit verification code, and a device name. If the codes match, approve the request on each machine within two minutes. Replace `REQUEST_ID` with the **local request ID** from the first column on that machine.
+
+```sh
+manguesechee-cli approve REQUEST_ID
 manguesechee-cli status
-
-# Continuous real-time monitor (refreshes every 2 seconds)
-manguesechee-cli status --watch
-
-# Raw structured JSON output
-manguesechee-cli status --json
 ```
 
-### 3.2 Waybar & Polybar Integration
-The CLI natively formats output for the Waybar custom module protocol:
+Reject unexpected requests with `manguesechee-cli reject REQUEST_ID`. A connection request runs in the background. Check `status` for the connected peer before switching screens or sending files.
+
+To revoke a pairing, select **Unpair** or run `manguesechee-cli forget 192.168.1.50:24800` with the exact address from `peers`. This closes the peer's sessions and removes its local saved entry, including its position. If an identity change is expected, reconnect, verify the new code on both machines, and check the layout again.
+
+### Peer addresses
+
+The CLI accepts a peer name from `peers`, a hostname, or an IP address. The default TCP port is `24800`. Choose one of these examples and substitute your peer's details.
+
+| Target | Example |
+|---|---|
+| Discovered display name | `manguesechee-cli connect "Office Laptop"` |
+| Hostname with a custom port | `manguesechee-cli connect laptop.local:24000` |
+| IPv4 with the default port | `manguesechee-cli connect 192.168.1.50` |
+| IPv6 with an explicit port | `manguesechee-cli connect '[2001:db8::1]:24800'` |
+| Link-local IPv6 with a numeric interface index | `manguesechee-cli connect '[fe80::1%2]:24800'` |
+
+For link-local IPv6, replace `2` with the index of the local network interface shown by `ip link show`. Discovery prefers IPv4 and skips IPv6 link-local addresses because mDNS results lack that index. If discovery is unavailable, connect directly to the peer's LAN address.
+
+## Screen layout and shortcuts
+
+Each machine occupies one grid position relative to the controller at `(0, 0)`. Right is `(1, 0)`, left is `(-1, 0)`, above is `(0, 1)`, and below is `(0, -1)`. Place a second peer at `(2, 0)` to reach it through a connected machine at `(1, 0)`. Use **Screen Topology** or the [layout commands](#layout-commands).
+
+| Default shortcut | Action |
+|---|---|
+| **Ctrl+Alt+Arrow** | Jump one grid position in that direction. |
+| **Ctrl+Alt+Tab** | Switch between local control and a connected peer. |
+| **Scroll Lock** | Toggle the local edge lock. |
+| **Ctrl+Alt+Escape** | Release captured input and return to local control, even with configurable hotkeys disabled. |
+
+By default, flick the pointer through an edge away from the 50-pixel corner zones. Slow movement stops at the edge. To allow a slower crossing, set **Dwell Delay** to a positive value such as 150 ms and keep pushing against the edge. Fast flicks still cross immediately. Set **Flick Velocity** to `0` to use only the delay. If both values are zero, any eligible crossing switches screens immediately.
+
+### System tray
+
+Closing the window or selecting **Hide to Tray** hides the UI while the agent keeps running. On desktops with a StatusNotifierItem host, click the tray icon to restore the window. The tray menu also provides connection, lock, switch, and daemon controls. **Quit Manguesechee** exits the UI. To stop the agent as well, use **Stop Daemon** or `manguesechee-cli daemon stop`.
+
+## Command-line reference
+
+Run `manguesechee-cli --help` to list commands or append `--help` to a subcommand for its options. The examples below assume the installed binaries are on your PATH.
+
+### Status and discovery
+
 ```sh
-manguesechee-cli status --waybar
-```
-*Output sample:*
-```json
-{"text":" ➔ laptop","tooltip":"Manguesechee KVM\nDevice: fedora\nStatus: 192.168.1.50:24800\nCursor: Unlocked\nTLS: Active","class":"forwarding","percentage":100}
+manguesechee-cli status
+manguesechee-cli status --watch --interval 2
+manguesechee-cli status --json
+manguesechee-cli peers --json
 ```
 
-#### Waybar Configuration Example
-Add to `~/.config/waybar/config`:
+`status --json` always returns an object with `running`, `pid`, and `status` (`null` when the agent is stopped). `connect`, `switch`, and `daemon` commands exit with a nonzero status when the requested change is not observed.
+
+`status` distinguishes a connected peer with local control from a peer currently receiving input. Press **Ctrl+C** to stop `--watch`.
+
+Use `manguesechee-cli discovery off` to stop mDNS browsing and advertising or `manguesechee-cli discovery on` to resume. Changes take effect immediately and persist across restarts. Saved peers can still reconnect by address.
+
+### Session controls
+
+| Command | Effect |
+|---|---|
+| `manguesechee-cli lock` | Prevent local edge crossings. |
+| `manguesechee-cli unlock` | Allow edge crossings. |
+| `manguesechee-cli toggle-lock` | Toggle the edge lock. |
+| `manguesechee-cli switch` | Toggle control between the local machine and a connected peer. |
+| `manguesechee-cli disconnect` | End current sessions and stop retries while keeping pairings and layouts. Use `connect` to reconnect. |
+
+### Layout commands
+
+Use the full address shown by `manguesechee-cli peers`, including the port. The examples place a peer on the left, then move it to the right using exact coordinates.
+
+```sh
+manguesechee-cli layout
+manguesechee-cli layout set 192.168.1.50:24800 left
+manguesechee-cli layout grid 192.168.1.50:24800 1 0
+manguesechee-cli layout --json
+manguesechee-cli resistance 150
+```
+
+`layout set` accepts `left`, `right`, `above`, and `below`. For negative coordinates, use `--` before the positional arguments, for example `manguesechee-cli layout grid -- 192.168.1.50:24800 -1 0`. The controller stores the coordinates locally and sends the relative direction to the connected peer. `resistance` sets the local dwell delay in milliseconds.
+
+### Agent service
+
+| Command | Effect |
+|---|---|
+| `manguesechee-cli daemon status` | Check the agent process and systemd user unit. |
+| `manguesechee-cli daemon start` | Start the agent. |
+| `manguesechee-cli daemon restart` | Restart the systemd user service. |
+| `manguesechee-cli daemon stop` | Stop the agent. |
+| `manguesechee-cli daemon enable` | Enable the systemd user unit and start it immediately. |
+| `manguesechee-cli daemon disable` | Disable automatic starts by systemd, leaving the current process running. |
+
+The desktop's tray autostart entry is separate. Opening the UI can start the agent even when the user unit is disabled.
+
+## Clipboard and file transfers
+
+Enable **Clipboard Sharing** on both computers for text. For files and folders, also enable **File Transfer** on both. Copy a selection in the source file manager, wait for the transfer to finish in **File Transfers**, then press **Ctrl+V** in the destination folder on the receiving machine.
+
+To send a file or folder from the terminal, check the destination with `status` first.
+
+```sh
+manguesechee-cli status
+manguesechee-cli send-file ~/Documents/presentation.pdf
+```
+
+- **Sending to** identifies the destination. Wait for **Received by** before pasting. The receiver has written the selection to its cache and published it to the clipboard. Paste it to keep a copy in the folder you want.
+- **Staged … on the local clipboard** means the CLI found no connected peer and used `wl-copy` or `xclip` locally. This can exit successfully without delivering anything remotely. Connect and run `send-file` again.
+- A failed transfer or failed local staging returns a nonzero exit status. Check the sharing settings and limits on both machines.
+
+The default limit is **500 MiB per selection**, including `send-file`. Files always travel on their own connection, so **each machine must be able to reach the other on its listening port**. A selection may contain up to 8,192 files and directories. Folder traversal skips symbolic links. Two selected items with the same name arrive as `name` and `name (2)`. Completed selections are temporary, typically under `~/.cache/manguesechee/staged/`; cleanup keeps the five most recent received directories. If you copy something else while a transfer runs, your newer selection is kept and the notification shows where the files are.
+
+Only a file selection is sent as files: a path copied as text stays text. Clearing the clipboard is not propagated.
+
+## Desktop integration
+
+### Waybar and Polybar
+
+`manguesechee-cli status --waybar` emits a JSON object with `text`, `tooltip`, `class`, and `percentage`. Merge the following module into your Waybar configuration and add `custom/manguesechee` to a module list.
+
 ```json
-"custom/manguesechee": {
+{
+  "custom/manguesechee": {
     "format": "{}",
     "return-type": "json",
     "interval": 2,
@@ -135,170 +208,128 @@ Add to `~/.config/waybar/config`:
     "on-click": "manguesechee-cli toggle-lock",
     "on-click-middle": "manguesechee-cli switch",
     "on-click-right": "manguesechee-ui"
+  }
 }
 ```
 
-### 3.3 Connection Management
-```sh
-# Connect to a target by IP and port
-manguesechee-cli connect 192.168.1.50:24800
+For a Polybar `custom/script` module, extract the display text with `jq` if available.
 
-# Connect by peer name (automatically resolved from discovered peers)
-manguesechee-cli connect laptop-fedora
-
-# Disconnect from active peer
-manguesechee-cli disconnect
+```ini
+[module/manguesechee]
+type = custom/script
+exec = manguesechee-cli status --waybar | jq -r .text
+interval = 2
+click-left = manguesechee-cli toggle-lock
+click-middle = manguesechee-cli switch
 ```
 
-### 3.4 Cursor Locking & Screen Switching
-```sh
-# Lock cursor to local screen (prevents edge jumping during gaming/window drags)
-manguesechee-cli lock
+### Window manager bindings
 
-# Unlock cursor to enable edge gliding
-manguesechee-cli unlock
+For Sway or i3, add these lines to `~/.config/sway/config` or `~/.config/i3/config`.
 
-# Toggle lock state (ideal for custom hotkey binding)
-manguesechee-cli toggle-lock
-
-# Instantly hop cursor and keyboard focus to the next screen
-manguesechee-cli switch
-```
-
-### 3.5 Topology & Layout
-```sh
-# Print ASCII visual 2D grid of screen arrangement
-manguesechee-cli layout
-
-# Arrange peer screen adjacent to this machine
-manguesechee-cli layout set 192.168.1.50 left
-
-# Place peer at exact 2D grid coordinates (x=1, y=0)
-manguesechee-cli layout grid 192.168.1.50 1 0
-
-# Set edge resistance delay (milliseconds before edge crossing triggers)
-manguesechee-cli resistance 150
-```
-
-### 3.6 File Transfers
-```sh
-# Send a local file and wait for the receiving agent
-manguesechee-cli send-file ~/Documents/presentation.pdf
-```
-With a connected peer, the CLI reports **Sending** and waits for **Received**. Receipt means the peer finished writing the files and published them to its clipboard. Press Ctrl+V in the remote file manager to paste them. Without a connected peer the CLI can stage the file on the local clipboard through `wl-copy` or `xclip`. Local staging errors and failed deliveries return a nonzero exit status.
-
-### 3.7 Daemon Lifecycle
-```sh
-# Start background daemon
-manguesechee-cli daemon start
-
-# Stop daemon
-manguesechee-cli daemon stop
-
-# Restart daemon
-manguesechee-cli daemon restart
-
-# Inspect service status
-manguesechee-cli daemon status
-
-# Enable/disable launch at login
-manguesechee-cli daemon enable
-manguesechee-cli daemon disable
-```
-
----
-
-## 4. Global Hotkeys & Window Manager Shortcuts
-
-### Built-in Shortcuts
-- `Ctrl + Alt + Arrow Keys`: Directly hops focus across the 2D grid (e.g. `Ctrl+Alt+Right` jumps to the monitor at `(1, 0)`).
-- `Ctrl + Alt + L`: Toggles mouse cursor lock.
-- `Ctrl + Alt + Escape`: Emergency ungrab (instantly releases all hardware capture back to local display).
-
-### Custom Window Manager Bindings
-You can bind `manguesechee-cli` commands in any desktop compositor:
-
-#### Sway / i3 (`~/.config/sway/config` or `~/.config/i3/config`):
 ```i3
 # Toggle cursor lock
 bindsym $mod+F12 exec manguesechee-cli toggle-lock
 
-# Switch to next screen
+# Toggle between local and remote control
 bindsym $mod+grave exec manguesechee-cli switch
 ```
 
-#### Hyprland (`~/.config/hypr/hyprland.conf`):
+For Hyprland, add these bindings to `~/.config/hypr/hyprland.conf`.
+
 ```ini
 bind = SUPER, F12, exec, manguesechee-cli toggle-lock
 bind = SUPER, grave, exec, manguesechee-cli switch
 ```
 
----
+## Configuration
 
-## 5. Configuration File Reference
+Run `manguesechee-cli config path` to find the file and `manguesechee-cli config show` to inspect it. The default location is `~/.config/manguesechee/config.toml` or `$XDG_CONFIG_HOME/manguesechee/config.toml` when that variable is set.
 
-The configuration file is located at `~/.config/manguesechee/config.toml`:
+The following sections show the defaults. Merge changes into your existing file, keeping the generated `[device]` identity and any `[[peers]]` entries. Restart the agent after manual edits. **Save & Apply Settings** in the UI restarts the service for you.
 
 ```toml
-[device]
-name = "fedora-desktop"
-id   = "8865e9f5-9ecb-4cda-bfa1-6a7d9bc6c06c"
-
 [network]
-discovery = true        # mDNS auto-discovery on LAN
-port      = 24800       # Listening TCP port
-tls       = true        # TLS 1.3 encryption
+discovery = true
+port = 24800
+tls = true
 
 [input]
-enabled                 = true  # True: can send input. False: peer only.
-switch_delay_ms         = 100   # Edge dwell delay in ms before crossing (resistance)
-corner_deadzone_px      = 50    # Corner pixel deadzone (ignores corner triggers)
-cursor_locked           = false # Pin cursor to local screen
-edge_velocity_threshold = 20    # Minimum pixel/event velocity to cross edge
+enabled = true
+switch_delay_ms = 0
+corner_deadzone_px = 50
+cursor_locked = false
+edge_velocity_threshold = 20
 
 [clipboard]
-enabled               = true
-files_enabled         = true    # File transfer synchronization
-fast_limit_mb         = 15      # Inline streaming threshold (MB)
-background_limit_mb   = 500     # Maximum background transfer size (MB)
+enabled = true
+files_enabled = true
+fast_limit_mb = 15
+background_limit_mb = 500
 
 [screen]
-width  = 1920           # Screen dimensions (auto-detected from DRM if left at default)
+width = 1920
 height = 1080
 
 [hotkeys]
-enabled            = true
-toggle_cursor_lock = "Ctrl+Alt+L"
-switch_screen      = "Ctrl+Alt+Right"
-emergency_escape   = "Ctrl+Alt+Escape"
-
-[[peers]]
-id       = "arch-laptop"
-address  = "192.168.1.50:24800"
-position = "right"
-grid_x   = 1
-grid_y   = 0
+enabled = true
+toggle_cursor_lock = "ScrollLock"
+switch_screen = "Ctrl+Alt+Tab"
+emergency_escape = "Ctrl+Alt+Escape"
 ```
 
----
+- **Network** — TLS 1.3 is mandatory. Legacy `tls = false` settings have no effect and the agent rejects `manguesechee-cli tls off`. If you change the port, update peer addresses and firewall rules.
+- **Input** — `enabled = false` (**Receive only** in the app) skips automatic outgoing connections at startup and reverse connections to incoming controllers. The agent still listens for incoming connections, and a manual `connect` still works. To select specific devices, set `mouse_device` or `keyboard_device` to an input device path in `[input]`.
+- **Screen** — The agent uses detected dimensions when available and falls back to `[screen]`. A standalone agent accepts `--width` and `--height` to override detection.
+- **Hotkeys** — The configurable bindings affect the controller. The built-in **Ctrl+Alt+Escape** remains available even if you change `emergency_escape`.
+- **Errors** — An unreadable or invalid `config.toml` stops the agent with a message; it is never replaced by defaults.
+- **One controller at a time** — While one machine controls this computer, other machines are refused.
+- **Peers** — Explicit `grid_x` and `grid_y` take precedence over `position`. Pairing records are stored separately in `known_peers.json`. Adding a layout entry alone grants no access.
 
-## 6. Troubleshooting & Diagnostics
+For example, a saved peer to the right has a layout entry like this. Keep the actual peer ID and address from your installation.
 
-- **Daemon logs**:
-  ```sh
-  journalctl --user -u manguesechee-agent -f
-  ```
-- **Socket communication error**:
-  Ensure the agent is running: `manguesechee-cli daemon status`.
-- **Mouse not moving or input blocked**:
-  Verify your user is in the `input` and `uinput` groups:
-  ```sh
-  groups | grep -E 'input|uinput'
-  ```
-- **Firewall blocking connection**:
-  Ensure port `24800/tcp` and `5353/udp` are open:
-  ```sh
-  sudo firewall-cmd --add-port=24800/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload
-  # Or with UFW:
-  sudo ufw allow 24800/tcp && sudo ufw allow 5353/udp
-  ```
+```toml
+[[peers]]
+id = "arch-laptop"
+address = "192.168.1.50:24800"
+position = "right"
+grid_x = 1
+grid_y = 0
+```
+
+## Troubleshooting
+
+### Checking the running agent
+
+If the installer reports **The installed agent could not be verified**, or the CLI cannot reach the socket, run these commands from your desktop account without `sudo`.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart manguesechee-agent
+systemctl --user status manguesechee-agent
+manguesechee-cli status
+```
+
+For a package installation, verify that the service runs the current `/usr/bin/manguesechee-agent`. The following check compares the running executable to the installed file, including when an older process still has the same path.
+
+```sh
+pid=$(systemctl --user show -p MainPID --value manguesechee-agent)
+if [ "$pid" -gt 0 ] && [ "/proc/$pid/exe" -ef /usr/bin/manguesechee-agent ]; then
+    echo "Running the installed agent"
+else
+    systemctl --user cat manguesechee-agent
+fi
+```
+
+If the unit is printed, inspect its `ExecStart` and any local overrides. For live logs, open **Logs & Debug** or run `journalctl --user -u manguesechee-agent -f`.
+
+### Common issues
+
+| Symptom | What to check |
+|---|---|
+| Peer missing from the list | Check the discovery setting with `manguesechee-cli status` on both machines and verify that the LAN allows UDP 5353. Try a [direct connection](#peer-addresses) over TCP 24800 or your custom port. |
+| Repeated connection errors | Verify the peer address, port, and service. The agent retries listed peers every three seconds. Use `manguesechee-cli disconnect` to stop retries. |
+| Peer identity changed | Check whether the other machine was reinstalled or its identity changed intentionally. If confirmed, [forget the old pairing and pair again](#pairing-from-the-terminal). |
+| Connected but the pointer stays local | Run `manguesechee-cli unlock`, check `layout`, then try **Ctrl+Alt+Arrow**. Check the [edge settings](#screen-layout-and-shortcuts) if the shortcut works. |
+| Permission denied on input devices | Check `id -nG` for `input` and `uinput` and inspect permissions with `ls -l /dev/uinput /dev/input/event*`. Sign out and back in after group changes. |
+| Files do not appear when pasting | Check that both agents can access their desktop clipboards. Confirm both sharing options, the selection size, and the [delivery result](#clipboard-and-file-transfers). |

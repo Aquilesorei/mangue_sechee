@@ -72,6 +72,8 @@ pub fn opposite_position(pos: &str) -> &'static str {
     }
 }
 
+/// Encoded with bincode: a variant is identified by its position. Only append
+/// new variants at the end; `variant_positions_are_stable` guards the order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Message {
     Ping,
@@ -202,4 +204,70 @@ pub struct FileInfo {
     pub filename: String,
     pub size: u64,
     pub relative_path: Option<String>,
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::Message;
+
+    #[test]
+    fn variant_positions_are_stable() {
+        let text = String::new;
+        let edge = || super::Edge::Left;
+        // One sample per position that carries no fields or only simple ones.
+        let cases = [
+            (0, Message::Ping),
+            (1, Message::Pong),
+            (
+                3,
+                Message::IdentityUpdate {
+                    name: text(),
+                    display_name: text(),
+                },
+            ),
+            (4, Message::StartTls { requested: true }),
+            (
+                7,
+                Message::EdgeCrossed {
+                    edge: edge(),
+                    ratio: None,
+                },
+            ),
+            (
+                8,
+                Message::ReturnControl {
+                    edge: edge(),
+                    ratio: None,
+                },
+            ),
+            (12, Message::ClipboardSync { text: text() }),
+            (14, Message::FileTransferStatus { enabled: true }),
+            (
+                15,
+                Message::FileChannelInit {
+                    transfer_id: text(),
+                },
+            ),
+            (
+                18,
+                Message::FileTransferDone {
+                    transfer_id: text(),
+                },
+            ),
+            (19, Message::Goodbye),
+            (20, Message::PairingState { known: true }),
+            (22, Message::SessionReady),
+            (
+                24,
+                Message::FileReceived {
+                    transfer_id: text(),
+                },
+            ),
+        ];
+        for (position, message) in cases {
+            let bytes =
+                bincode::serde::encode_to_vec(&message, bincode::config::standard()).unwrap();
+            assert_eq!(bytes[0], position, "{message:?}");
+        }
+    }
 }

@@ -1,107 +1,95 @@
 # Manguesechee Architecture
 
-Manguesechee is an ultra-low latency, zero-streaming software KVM designed natively for modern Linux desktops (COSMIC, KDE Plasma, GNOME, Sway, and Hyprland).
+Each machine runs a per-user agent. The agent listens for incoming connections and can also initiate outgoing ones. The **controller** captures physical input and the **peer** injects it into its desktop. These roles describe a connection. A machine can serve both roles through separate connections.
 
-Unlike screen-sharing tools (VNC, RDP, Moonlight), Manguesechee does not compress or stream display frames. Instead, it captures raw hardware mouse and keyboard events on the controller via Linux `evdev` kernel interfaces, transmits them over an encrypted TLS 1.3 local network stream, and synthesizes them on the remote machine via `/dev/uinput`.
+The desktop app and CLI are independent clients of the local agent. Closing the app leaves the agent and its network sessions running. For setup and commands, see the [usage guide](usage.md).
 
----
+## System overview
 
-## 1. System Overview
-
-```
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                            LOCAL CONTROLLER                                 │
- │                                                                             │
- │   Physical Hardware (Keyboard / Mouse)                                      │
- │            │                                                                │
- │            ▼                                                                │
- │     /dev/input/event* (evdev capture with EVIOCGRAB)                        │
- │            │                                                                │
- │            ▼                                                                │
- │   manguesechee-agent ◄──────── Unix Socket IPC ────────► manguesechee-ui    │
- │            │        ($XDG_RUNTIME_DIR/manguesechee/sock) │ (Slint Desktop)  │
- │            │                                             │ (ksni Systray)   │
- │            │                                             ▼                  │
- │            │                                     manguesechee-cli           │
- └────────────┼────────────────────────────────────────────────────────────────┘
-              │
-         TLS 1.3 / TCP
-         Port 24800 (Framed binary protocol via bincode)
-              │
- ┌────────────┼────────────────────────────────────────────────────────────────┐
- │            ▼                                                                │
- │   manguesechee-agent (Controlled Peer Daemon)                               │
- │            │                                                                │
- │            ▼                                                                │
- │       /dev/uinput (Virtual Input Injection)                                 │
- │            │                                                                │
- │            ▼                                                                │
- │   Wayland Compositor / X11 Server (Remote Desktop Target)                   │
- │                                                                             │
- │                            REMOTE CONTROLLED PEER                           │
- └─────────────────────────────────────────────────────────────────────────────┘
+```text
+Controller                                       Peer
+──────────                                       ────
+Keyboard and mouse                               Wayland or X11 desktop
+        │                                                  ▲
+        ▼                                                  │
+/dev/input/event* (evdev)                        /dev/uinput
+        │                                                  ▲
+        ▼                                                  │
+manguesechee-agent ◄────── TLS 1.3 over TCP ──────► manguesechee-agent
+        ▲                  default port 24800              ▲
+        │ Unix socket                                      │ Unix socket
+        ▼                                                  ▼
+Desktop app and CLI                              Desktop app and CLI
 ```
 
----
+The arrows between agents carry control messages, input events, and clipboard data. A separate TLS connection to the same listening port can carry files. Optional mDNS discovery uses UDP 5353.
 
-## 2. Workspace Crate Architecture
+## Workspace
 
-The codebase is organized as an idiomatic Rust cargo workspace:
+| Crate | Responsibility |
+|---|---|
+| [core](../crates/manguesechee-core/src) | Configuration, input events, topology types, network messages, and local IPC schemas. |
+| [agent](../crates/manguesechee-agent/src) | Session management, routing, edge detection, clipboard synchronization, file transfers, and the IPC server. |
+| [input](../crates/manguesechee-input/src) | Physical device discovery, evdev capture, uinput injection, hotkey matching, and display detection. |
+| [network](../crates/manguesechee-network/src) | TCP listeners and connections, TLS identities, message framing, and mDNS. |
+| [ui](../crates/manguesechee-ui) | Slint desktop views, pairing prompts, settings, and the StatusNotifierItem tray. |
+| [cli](../crates/manguesechee-cli/src/main.rs) | Command parsing, IPC requests, service management, and JSON or Waybar output. |
 
-| Crate | Directory | Purpose |
-|---|---|---|
-| [`manguesechee-core`](../crates/manguesechee-core) | `crates/manguesechee-core` | Shared data structures: network wire protocol (`bincode`), Unix IPC schemas (`serde_json`), 2D topology coordinate routing, and TOML configuration models. |
-| [`manguesechee-network`](../crates/manguesechee-network) | `crates/manguesechee-network` | Asynchronous framed TCP streaming, TLS 1.3 mutual handshake and encryption (`rustls`, `rcgen`), and mDNS peer auto-discovery (`mdns-sd`). |
-| [`manguesechee-input`](../crates/manguesechee-input) | `crates/manguesechee-input` | Hardware mouse and keyboard capture (`evdev`), device grabs (`EVIOCGRAB`), virtual peripheral injection (`uinput`), global hotkey parsing, and DRM display detection. |
-| [`manguesechee-agent`](../crates/manguesechee-agent) | `crates/manguesechee-agent` | Core daemon orchestrating active sessions, mouse edge traversal, focus anti-fight cooldowns, inline/background file transfers, clipboard synchronization, and IPC socket server. |
-| [`manguesechee-ui`](../crates/manguesechee-ui) | `crates/manguesechee-ui` | High-performance native GUI built with Slint. Features interactive 2D grid topology canvas, connection wizard, live journalctl viewer, and FreeDesktop StatusNotifierItem system tray (`ksni`). |
-| [`manguesechee-cli`](../crates/manguesechee-cli) | `crates/manguesechee-cli` | Command-line control tool built with `clap v4`. Provides terminal status inspection, Waybar JSON widgets, hotkey triggers, topology configuration, and scriptable daemon controls. |
+## Discovery and connections
 
----
+When discovery is enabled, the [discovery task](../crates/manguesechee-agent/src/discovery.rs) advertises and browses `_manguesechee._tcp.local.`. It updates the peer list without granting trust. Disabling discovery stops both operations and leaves direct connections available.
 
-## 3. Core Subsystems
+- [Address selection](../crates/manguesechee-network/src/discovery.rs) picks one endpoint per resolved service. It prefers IPv4, then IPv6, and skips unspecified, loopback, multicast, and IPv6 link-local addresses. The mDNS results lack the interface index needed for link-local IPv6.
+- [Connection helpers](../crates/manguesechee-network/src/connection.rs) use a dual-stack listener when available, with an IPv4 fallback. Manual addresses default to port 24800. Link-local IPv6 requires a numeric scope, for example `[fe80::1%2]:24800`.
+- The [connection manager](../crates/manguesechee-agent/src/main.rs) normalizes addresses and runs one outbound attempt per normalized endpoint, including during retry delays. It retries after three seconds while the address remains in the peer list and no disconnect was requested.
+- With `input.enabled` set, the agent connects to configured addresses at startup and can initiate a reverse connection after accepting a controller. The [server](../crates/manguesechee-agent/src/server.rs) combines the incoming IP address with the listening port advertised by the peer.
 
-### 3.1 Input Capture & Device Grab (`manguesechee-input`)
-- **Evdev Hardware Enumeration**: Scans `/dev/input/event*` nodes and filters for mouse (relative pointer motion, buttons) and keyboard devices.
-- **Exclusive Access via `EVIOCGRAB`**: When the cursor traverses an active screen edge toward a remote machine, the controller applies `EVIOCGRAB` to the local input devices. This prevents local cursor motion or typed keystrokes from leaking into local applications while the user works remotely.
-- **Virtual Input Injection (`uinput`)**: On the controlled peer, a virtual mouse (with absolute/relative axes, wheel, and buttons) and keyboard are instantiated via `/dev/uinput`. Injected events appear identically to native physical devices in any Wayland compositor (COSMIC `cosmic-comp`, KDE `kwin_wayland`, GNOME `mutter`, `sway`, `hyprland`).
+## Transport and pairing
 
-The controller captures physical input once. Its router owns the active peer ID and sends events to that peer’s authenticated session. Handoff sends a release to the previous peer before routing input to the destination. Losing the active session releases the local grab.
+Both control and file sockets start with TLS 1.3. The [transport](../crates/manguesechee-network/src/transport.rs) frames each [protocol message](../crates/manguesechee-core/src/protocol.rs) as a four-byte big-endian length followed by a bincode payload. The reader rejects frames over 64 MiB.
 
-### 3.2 2D Grid Topology & Spatial Navigation (`manguesechee-core`)
-- **Coordinate Grid**: Screens are situated on an integer Cartesian grid $(x, y)$. The primary controller sits at `(0, 0)`. Adjacent screens occupy positions such as:
-  - Left: `(-1, 0)`
-  - Right: `(1, 0)`
-  - Above: `(0, 1)`
-  - Below: `(0, -1)`
-- **Multi-Screen Stacking**: Supports arbitrarily chained monitors (e.g. `(2, 0)` for a third display to the right). Gliding the cursor off the far edge of `(1, 0)` smoothly transitions focus to `(2, 0)`.
-- **Perpendicular Resolution Normalization**: When crossing an edge between displays of disparate resolutions (e.g., a 4K 2160p monitor and a 1080p laptop), the perpendicular coordinate ratio $y / H \in [0.0, 1.0]$ is preserved. The cursor enters the remote display at the identical proportional height, preventing cursor jumps or clipping.
-- **Edge Resistance Dwell Delay**: Configurable resistance (`switch_delay_ms`, 0–500ms) requires the cursor to dwell at the border before switching, preventing unintended transitions when clicking close window buttons or scrollbars. Fast deliberate flicks immediately bypass the dwell timer.
-- **Focus Anti-Fight Protection**: A 300ms cooldown window and center-teleportation suppress mouse jitter after manual hotkey switches (`Ctrl+Alt+Arrows`), preventing immediate accidental bounce-backs.
+1. Each agent loads or creates its [self-signed certificate and private key](../crates/manguesechee-network/src/tls.rs) in the configuration directory under `tls/v2/`. Both sides present a certificate.
+2. On a control connection, the agents exchange `ControlIdentity` messages and look up the peer ID and certificate fingerprint in `known_peers.json`. A conflicting identity stops the handshake.
+3. The [session code](../crates/manguesechee-agent/src/session.rs) exchanges `PairingState`. If either side lacks a verified record, both sides display the same six-digit code derived from the TLS session. Each user has 120 seconds to approve their local request. Each request has its own ID.
+4. Both sides send `SessionReady` and wait for the other side before saving the verified identity and registering the session. They exchange `FileTransferStatus` before reporting a connection to the UI or CLI.
 
-### 3.3 Network Transport & Security (`manguesechee-network`)
-- **Framed TCP Protocol**: Packets are framed using a 4-byte length prefix followed by compact binary payloads serialized via `bincode`.
-- **TLS 1.3 Encryption**: Control and file connections require TLS 1.3 (`rustls`). Certificates are automatically provisioned and managed on first launch using `rcgen`.
-- **Mutual Verification & Pairing**: First-time connections require confirmation of a six-digit code derived from the TLS handshake with a key exporter displayed on both screens. Verified fingerprints are stored until revoked in `~/.config/manguesechee/known_peers.json`. Unknown or unverified peers cannot control input devices.
-- **mDNS Auto-Discovery**: The daemon broadcasts and browses for `_manguesechee._tcp.local` using `mdns-sd`. Peer machines on the same local subnet appear automatically in the UI and CLI.
+An authenticated control session owns its associated file sockets. A separate `FileSession` must present a ticket derived from that open control session and the same peer certificate. Closing the control session closes its file sockets. Forgetting a peer also removes its local trust record and saved layout entry.
 
-### 3.4 Clipboard & File Transfer Engine (`manguesechee-agent`)
-- **Text Clipboard**: Watches the native Wayland (`wl-clipboard` / data-control) or X11 (`xclip`) selection. When local text changes, an MD5 hash check prevents feedback loops and broadcasts the updated content to the peer.
-- **Dual-Path File Transfers**:
-  - **Inline Fast Path (≤ 15 MiB)**: Small files and images are sliced into 64 KiB chunks and multiplexed over the primary session.
-  - **Dedicated Background Channel (> 15 MiB)**: Large archives, videos, or documents stream asynchronously across a secondary socket, ensuring high-speed bulk transfers never degrade mouse polling rates or induce cursor stutter.
+## Input routing
 
-A dedicated file channel must present the same authenticated certificate and a ticket derived from an open control session. The receiver creates a private local staging directory, checks file sizes and offsets, and acknowledges delivery after publishing the completed selection to the clipboard.
+The [router](../crates/manguesechee-agent/src/routing.rs) starts one set of [capture workers](../crates/manguesechee-agent/src/capture.rs) when the first outbound route registers, and reopens devices that are unplugged or plugged in. It keeps a route per authenticated peer ID and at most one active destination. A connected peer can remain idle while the user works locally.
 
-### 3.5 Inter-Process Communication (IPC)
-- The agent daemon runs headless and listens on a dedicated Unix Domain Socket:
-  `$XDG_RUNTIME_DIR/manguesechee/agent.sock` (fallback: `/tmp/manguesechee-$UID/agent.sock`).
-- An active PID file (`agent.pid`) guarded by process liveness checks (`libc::kill(pid, 0)`) prevents multiple daemon collisions.
-- The Slint GUI (`manguesechee-ui`) and CLI (`manguesechee-cli`) communicate with the daemon via bidirectional newline-delimited JSON commands (`GuiCommand` and `AgentEvent`).
-- Both GUI and CLI can start, configure, monitor, and stop the daemon without needing root access.
+1. The controller reads mouse and keyboard events from `/dev/input/event*`. The [hotkey matcher](../crates/manguesechee-input/src/hotkeys.rs) handles switching, cursor lock, and emergency release before forwarding.
+2. A crossing moves one grid cell from the current machine. The controller is at `(0, 0)`. Right increases X and above increases Y. For example, leaving the right edge of `(1, 0)` selects a connected peer at `(2, 0)`. If no route occupies the destination, the controller handles input locally.
+3. During handoff, the router sends `ReturnControl` to the previous peer and `EdgeCrossed` to the destination. Workers request exclusive device grabs with `EVIOCGRAB`, and nothing is forwarded until every mouse and keyboard needed is confirmed grabbed. Held modifiers are replayed to the new destination. A controller follows each takeover with a `Ping`, and ignores returns sent before the matching `Pong`. The peer processes input only while it has control, using [virtual input devices](../crates/manguesechee-input/src/uinput.rs).
+4. Returning control, losing the active route, or pressing **Ctrl+Alt+Escape** releases local capture. The peer releases held keys and buttons on handoff, and times out after five seconds without a message while it has control. Each machine has one injection seat: a second controller is refused with `ReturnControl`.
 
-### 3.6 Desktop Panel Integration (`ksni`)
-- Native system tray icon integration using the KDE/FreeDesktop `StatusNotifierItem` (SNI) D-Bus protocol.
-- Works across COSMIC Desktop, KDE Plasma, GNOME Shell (via AppIndicator / KSNI), and Sway/Waybar.
-- Employs an in-memory 48×48 ARGB32 pixmap of the Manguesechee logo with fallback theme icons (`input-keyboard`, `changes-prevent`, `network-transmit-receive`).
-- Intercepts window manager close events (`CloseRequestResponse::HideWindow`) to enable close-to-tray and minimize-to-tray behaviors.
+### Edge detection and layout
+
+The [edge detector](../crates/manguesechee-agent/src/edge.rs) tracks relative motion using the detected screen dimensions. It checks cursor lock, corner dead zones, approach speed, and dwell time. The [usage guide](usage.md#screen-layout-and-shortcuts) explains how the thresholds interact.
+
+For a horizontal crossing, the detector sends `y / (height - 1)`. For a vertical crossing it sends `x / (width - 1)`. The receiving detector scales this ratio to its own dimensions and places its tracked position inside the opposite edge. A 1.5-second entry cooldown and a 500 ms cooldown when the controller regains local control reduce accidental switches back.
+
+Grid coordinates belong to the local layout. A targeted `TopologySync` message carries the relative direction so the peer can record the opposite side. It does not replicate the entire grid.
+
+## Clipboard and file delivery
+
+One [clipboard watcher](../crates/manguesechee-agent/src/clipboard.rs) per agent checks the desktop selection every 350 ms while sharing is enabled. It records the initial selection, compares exact content to avoid echoes, and sends each change once to each connected machine. It forwards nonempty text up to 5 MiB. Desktop helper processes have a two-second deadline. Available backends include `arboard`, `wl-clipboard`, and `xclip`.
+
+Only a selection offered as a file list is treated as files; [file_clipboard.rs](../crates/manguesechee-agent/src/file_clipboard.rs) parses its URIs and builds a list of relative paths, types, and sizes. Both sides must allow clipboard and file sharing. Every transfer, whichever side initiated the control connection and including `send-file`, uses a dedicated connection to the receiver's listening port with a 500 MiB default limit, so input is never delayed by file data. The receiver still accepts the inline transfers of older peers, up to 15 MiB.
+
+The [transfer engine](../crates/manguesechee-agent/src/file_transfer.rs) sends an offer, chunks of up to 64 KiB, and a completion message. The receiver checks the entry count, total size, paths, and per-file offsets. It writes relative to a private staging directory without following symlinks.
+
+After verifying all file sizes, the receiver publishes the completed selection to its desktop clipboard and sends `FileReceived`. The CLI waits for confirmation of the matching transfer and peer. The user still needs to paste the selection into a destination folder.
+
+## Local IPC and desktop integration
+
+The [IPC server](../crates/manguesechee-agent/src/ipc_server.rs) accepts newline-delimited JSON on a per-user Unix socket. The [shared IPC module](../crates/manguesechee-core/src/ipc.rs) defines `GuiCommand`, `AgentEvent`, and the runtime paths. Most commands return one event. A file send can return multiple transfer updates on the same connection.
+
+| Location | Contents |
+|---|---|
+| `$XDG_RUNTIME_DIR/manguesechee/` | `agent.sock` for IPC and `agent.pid` for process checks. If `XDG_RUNTIME_DIR` is unset or empty, `/run/user/$UID` is used when it exists, otherwise `/tmp/manguesechee-$UID`. `agent.lock` keeps a single agent per directory. |
+| `$XDG_CONFIG_HOME/manguesechee/` (normally `~/.config/manguesechee/`) | `config.toml`, `known_peers.json`, and the TLS identity under `tls/v2/`. |
+| `$XDG_CACHE_HOME/manguesechee/staged/` (normally `~/.cache/manguesechee/staged/`) | Incoming and recently completed file selections. |
+
+The [desktop app](../crates/manguesechee-ui/src/main.rs) polls agent status and updates the Slint views and [tray menu](../crates/manguesechee-ui/src/tray.rs). The tray uses `ksni` over D-Bus and requires a StatusNotifierItem host. The packaged [systemd user service](../dist/manguesechee-agent.service) starts the agent independently of the desktop launcher.

@@ -20,7 +20,7 @@ NAME="manguesechee"
 DESCRIPTION="Software KVM for Linux — control multiple machines with one keyboard and mouse"
 MAINTAINER="Manguesechee contributors"
 URL="https://github.com/manguesechee/manguesechee"
-LICENSE="TBD"
+LICENSE="MIT OR Apache-2.0"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
@@ -89,6 +89,7 @@ DESKTOP="$DIST_DIR/manguesechee-ui.desktop"
 AUTOSTART="$DIST_DIR/manguesechee-autostart.desktop"
 SERVICE="$DIST_DIR/manguesechee-agent.service"
 UDEV="$DIST_DIR/99-manguesechee.rules"
+MODULES="$DIST_DIR/manguesechee-modules.conf"
 
 for f in "$AGENT_BIN" "$UI_BIN" "$CLI_BIN"; do
   [[ -f "$f" ]] || { echo "error: binary not found: $f"; exit 1; }
@@ -111,13 +112,16 @@ build_deb() {
   install -Dm755 "$DIST_DIR/post-install.sh" "$STAGE/usr/lib/manguesechee/post-install.sh"
   install -Dm644 "$DIST_DIR/agent-service.sh" "$STAGE/usr/lib/manguesechee/agent-service.sh"
   install -Dm644 "$SERVICE"    "$STAGE/usr/lib/systemd/user/manguesechee-agent.service"
-  install -Dm644 "$UDEV"       "$STAGE/usr/lib/udev/rules.d/99-manguesechee.rules"
+  install -Dm644 "$UDEV"       "$STAGE/usr/lib/udev/rules.d/70-manguesechee.rules"
+  install -Dm644 "$MODULES"    "$STAGE/usr/lib/modules-load.d/manguesechee.conf"
   install -Dm644 "$DESKTOP"    "$STAGE/usr/share/applications/manguesechee-ui.desktop"
   install -Dm644 "$AUTOSTART"  "$STAGE/etc/xdg/autostart/manguesechee-ui.desktop"
   install -Dm644 "$AUTOSTART"  "$STAGE/usr/share/manguesechee/manguesechee-autostart.desktop"
   install -Dm644 "$ICON_256"   "$STAGE/usr/share/icons/hicolor/256x256/apps/manguesechee.png"
   install -Dm644 "$ICON_48"    "$STAGE/usr/share/icons/hicolor/48x48/apps/manguesechee.png"
   install -Dm644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/manguesechee/README.md"
+  install -Dm644 "$REPO_ROOT/LICENSE-MIT" "$STAGE/usr/share/doc/manguesechee/LICENSE-MIT"
+  install -Dm644 "$REPO_ROOT/LICENSE-APACHE" "$STAGE/usr/share/doc/manguesechee/LICENSE-APACHE"
 
   mkdir -p "$STAGE/DEBIAN"
 
@@ -132,11 +136,14 @@ Description: $DESCRIPTION
 Homepage: $URL
 EOF
 
+  echo /etc/xdg/autostart/manguesechee-ui.desktop > "$STAGE/DEBIAN/conffiles"
+
   cat > "$STAGE/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
 if [ -x /usr/lib/manguesechee/post-install.sh ]; then
-    /usr/lib/manguesechee/post-install.sh
+    /usr/lib/manguesechee/post-install.sh ||
+        echo "manguesechee: setup is incomplete, see the messages above" >&2
 fi
 exit 0
 EOF
@@ -145,8 +152,11 @@ EOF
   cat > "$STAGE/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
-systemctl --user stop    manguesechee-agent 2>/dev/null || true
-systemctl --user disable manguesechee-agent 2>/dev/null || true
+# An upgrade keeps the user's service choices.
+if [ "$1" = remove ]; then
+    bash -c '. /usr/lib/manguesechee/agent-service.sh && remove_agent_from_sessions' ||
+        echo "manguesechee: some user services may still be running" >&2
+fi
 exit 0
 EOF
   chmod 755 "$STAGE/DEBIAN/prerm"
@@ -189,13 +199,16 @@ install -Dm755 $CLI_BIN                     %{buildroot}/usr/bin/manguesechee-cl
 install -Dm755 $DIST_DIR/post-install.sh    %{buildroot}/usr/lib/manguesechee/post-install.sh
 install -Dm644 $DIST_DIR/agent-service.sh   %{buildroot}/usr/lib/manguesechee/agent-service.sh
 install -Dm644 $SERVICE                     %{buildroot}/usr/lib/systemd/user/manguesechee-agent.service
-install -Dm644 $UDEV                        %{buildroot}/usr/lib/udev/rules.d/99-manguesechee.rules
+install -Dm644 $UDEV                        %{buildroot}/usr/lib/udev/rules.d/70-manguesechee.rules
+install -Dm644 $MODULES                     %{buildroot}/usr/lib/modules-load.d/manguesechee.conf
 install -Dm644 $DESKTOP                     %{buildroot}/usr/share/applications/manguesechee-ui.desktop
 install -Dm644 $AUTOSTART                   %{buildroot}/etc/xdg/autostart/manguesechee-ui.desktop
 install -Dm644 $AUTOSTART                   %{buildroot}/usr/share/manguesechee/manguesechee-autostart.desktop
 install -Dm644 $ICON_256                    %{buildroot}/usr/share/icons/hicolor/256x256/apps/manguesechee.png
 install -Dm644 $ICON_48                     %{buildroot}/usr/share/icons/hicolor/48x48/apps/manguesechee.png
 install -Dm644 $REPO_ROOT/README.md          %{buildroot}/usr/share/doc/manguesechee/README.md
+install -Dm644 $REPO_ROOT/LICENSE-MIT        %{buildroot}/usr/share/doc/manguesechee/LICENSE-MIT
+install -Dm644 $REPO_ROOT/LICENSE-APACHE     %{buildroot}/usr/share/doc/manguesechee/LICENSE-APACHE
 
 %files
 /usr/bin/manguesechee-agent
@@ -204,22 +217,29 @@ install -Dm644 $REPO_ROOT/README.md          %{buildroot}/usr/share/doc/manguese
 /usr/lib/manguesechee/post-install.sh
 /usr/lib/manguesechee/agent-service.sh
 /usr/lib/systemd/user/manguesechee-agent.service
-/usr/lib/udev/rules.d/99-manguesechee.rules
+/usr/lib/udev/rules.d/70-manguesechee.rules
+/usr/lib/modules-load.d/manguesechee.conf
 /usr/share/applications/manguesechee-ui.desktop
-/etc/xdg/autostart/manguesechee-ui.desktop
+%config(noreplace) /etc/xdg/autostart/manguesechee-ui.desktop
 /usr/share/manguesechee/manguesechee-autostart.desktop
 /usr/share/icons/hicolor/256x256/apps/manguesechee.png
 /usr/share/icons/hicolor/48x48/apps/manguesechee.png
 /usr/share/doc/manguesechee/README.md
+%license /usr/share/doc/manguesechee/LICENSE-MIT
+%license /usr/share/doc/manguesechee/LICENSE-APACHE
 
 %post
 if [ -x /usr/lib/manguesechee/post-install.sh ]; then
-    /usr/lib/manguesechee/post-install.sh || true
+    /usr/lib/manguesechee/post-install.sh ||
+        echo "manguesechee: setup is incomplete, see the messages above" >&2
 fi
 
 %preun
-systemctl --user stop    manguesechee-agent 2>/dev/null || true
-systemctl --user disable manguesechee-agent 2>/dev/null || true
+# \$1 is 0 on removal and 1 on upgrade, which keeps the user's service choices.
+if [ "\$1" = 0 ]; then
+    . /usr/lib/manguesechee/agent-service.sh && remove_agent_from_sessions ||
+        echo "manguesechee: some user services may still be running" >&2
+fi
 
 %changelog
 * $(date '+%a %b %d %Y') $MAINTAINER - $VERSION-1

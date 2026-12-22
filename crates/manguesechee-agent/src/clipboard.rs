@@ -1,32 +1,261 @@
+//! Desktop selection access: one watcher per machine, one ordered writer.
+
+#[cfg(not(test))]
+use crate::file_clipboard::parse_clipboard_file_uris;
 #[cfg(not(test))]
 use arboard::Clipboard;
-use manguesechee_core::protocol::Message;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{info, warn};
+
+/// A desktop selection with its type kept: only an explicit file selection may
+/// ever cause file contents to be read, never text that looks like a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Text(String),
+    Files(Vec<PathBuf>),
+}
 
 #[cfg(not(test))]
 static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
-static LAST_SYNCED: Mutex<String> = Mutex::new(String::new());
+/// Serializes desktop reads and writes, so the watcher never observes a
+/// selection we are still publishing.
+static DESKTOP: Mutex<()> = Mutex::new(());
 
-/// Max clipboard text payload (5 MB) to avoid network saturation
-const MAX_CLIPBOARD_BYTES: usize = 5 * 1024 * 1024;
+/// Max clipboard text payload (5 MiB) to avoid network saturation
+pub const MAX_CLIPBOARD_BYTES: usize = 5 * 1024 * 1024;
 
-/// Mark text as already synchronized so our local watcher doesn't echo it back.
-pub fn mark_synced(text: &str) {
-    if let Ok(mut s) = LAST_SYNCED.lock() {
-        *s = text.trim().to_string();
+pub fn fits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_CLIPBOARD_BYTES
+}
+
+struct Subscriber {
+    peer: String,
+    tx: mpsc::Sender<Selection>,
+    delivered: u64,
+}
+
+/// Which selection is current and which peer already received it.
+#[derive(Default)]
+struct Hub {
+    subscribers: Vec<Subscriber>,
+    latest: Option<Selection>,
+    /// Advances on every local change.
+    revision: u64,
+    watcher: Option<std::thread::Thread>,
+}
+
+impl Hub {
+    fn subscribe(&mut self, peer: String, tx: mpsc::Sender<Selection>) {
+        self.subscribers.push(Subscriber {
+            peer,
+            tx,
+            delivered: self.revision,
+        });
+    }
+
+    fn observe(&mut self, current: Selection) {
+        let usable = match &current {
+            Selection::Text(text) => fits(text),
+            Selection::Files(paths) => !paths.is_empty(),
+        };
+        // An empty or oversized selection is not propagated.
+        if usable && self.latest.as_ref() != Some(&current) {
+            self.latest = Some(current);
+            self.revision += 1;
+        }
+    }
+
+    /// Record a selection that came from a peer so it is not sent back.
+    fn synced(&mut self, selection: Selection) {
+        self.latest = Some(selection);
+        for s in &mut self.subscribers {
+            s.delivered = self.revision;
+        }
+    }
+
+    /// Send the latest change once to each machine, whatever the number of
+    /// connections to it. A full queue is retried on the next pass.
+    fn deliver(&mut self) {
+        self.subscribers.retain(|s| !s.tx.is_closed());
+        let Some(latest) = &self.latest else { return };
+        for i in 0..self.subscribers.len() {
+            let s = &self.subscribers[i];
+            if s.delivered >= self.revision || s.tx.try_send(latest.clone()).is_err() {
+                continue;
+            }
+            let peer = s.peer.clone();
+            for other in &mut self.subscribers {
+                if other.peer == peer {
+                    other.delivered = self.revision;
+                }
+            }
+        }
     }
 }
 
-/// Check if the given text matches the last synchronized content.
-pub fn is_already_synced(text: &str) -> bool {
-    if let Ok(s) = LAST_SYNCED.lock() {
-        *s == text.trim()
-    } else {
-        false
+static HUB: std::sync::LazyLock<Mutex<Hub>> = std::sync::LazyLock::new(Default::default);
+
+/// Receive local selection changes for `peer` until the receiver is dropped.
+pub fn subscribe(peer: String, tx: mpsc::Sender<Selection>, state: crate::ipc_server::SharedState) {
+    let mut hub = HUB.lock().unwrap();
+    hub.subscribe(peer, tx);
+    if hub.watcher.is_some() {
+        return;
     }
+    let watcher = std::thread::spawn(move || {
+        // What was already selected at startup is not a change.
+        if let Some(initial) = read_if_enabled(&state, get_selection) {
+            HUB.lock().unwrap().synced(initial);
+        }
+        loop {
+            std::thread::park_timeout(Duration::from_millis(350));
+            {
+                let mut hub = HUB.lock().unwrap();
+                hub.subscribers.retain(|s| !s.tx.is_closed());
+                if hub.subscribers.is_empty() {
+                    hub.watcher = None;
+                    return;
+                }
+            }
+            if !state.lock().unwrap().clipboard_enabled {
+                continue;
+            }
+            let _desktop = DESKTOP.lock().unwrap();
+            let current = get_selection();
+            let mut hub = HUB.lock().unwrap();
+            if let Some(current) = current {
+                hub.observe(current);
+            }
+            hub.deliver();
+        }
+    });
+    hub.watcher = Some(watcher.thread().clone());
+}
+
+/// Check the selection now instead of at the next poll.
+pub fn flush() {
+    if let Some(watcher) = &HUB.lock().unwrap().watcher {
+        watcher.unpark();
+    }
+}
+
+/// Number of local selection changes seen so far.
+pub fn revision() -> u64 {
+    HUB.lock().unwrap().revision
+}
+
+/// Publish a peer's text without blocking the caller (a network task).
+pub fn publish_remote(text: String) {
+    static WRITER: std::sync::LazyLock<std::sync::mpsc::SyncSender<String>> =
+        std::sync::LazyLock::new(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<String>(4);
+            std::thread::spawn(move || {
+                for text in rx {
+                    if let Err(e) = set_text(&text) {
+                        warn!("failed to set local clipboard: {e:#}");
+                    }
+                }
+            });
+            tx
+        });
+    if !fits(&text) {
+        warn!("ignoring clipboard text of {} bytes", text.len());
+    } else if WRITER.try_send(text).is_err() {
+        warn!("desktop clipboard is not keeping up; dropping a selection");
+    }
+}
+
+pub fn read_if_enabled<T>(
+    state: &crate::ipc_server::SharedState,
+    read: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let enabled = state.lock().unwrap().clipboard_enabled;
+    if enabled {
+        read()
+    } else {
+        None
+    }
+}
+
+/// Run a publication under the desktop lock and remember it on success only.
+pub fn publish_locked(
+    selection: Selection,
+    write: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let _desktop = DESKTOP.lock().unwrap();
+    write()?;
+    HUB.lock().unwrap().synced(selection);
+    Ok(())
+}
+
+/// Run a desktop helper with a deadline. `Some` only if it succeeded; its
+/// output is bounded and the child is always reaped.
+#[cfg(not(test))]
+pub fn run_helper(program: &str, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    const DEADLINE: Duration = Duration::from_secs(2);
+
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        // Copy tools keep running in the background: give them no pipe.
+        .stdout(if input.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let writer = input.map(|bytes| {
+        let (mut stdin, bytes) = (child.stdin.take(), bytes.to_vec());
+        std::thread::spawn(move || {
+            stdin
+                .take()
+                .is_some_and(|mut s| s.write_all(&bytes).is_ok())
+        })
+    });
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout
+                .take(MAX_CLIPBOARD_BYTES as u64 + 1)
+                .read_to_end(&mut bytes);
+            let _ = out_tx.send(bytes);
+        });
+    }
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < DEADLINE => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                warn!("{program} did not finish in time");
+                return None;
+            }
+        }
+    };
+    if !status.success() || writer.is_some_and(|w| !w.join().unwrap_or(false)) {
+        return None;
+    }
+    if input.is_some() {
+        return Some(Vec::new());
+    }
+    out_rx
+        .recv_timeout(DEADLINE)
+        .ok()
+        .filter(|b| b.len() <= MAX_CLIPBOARD_BYTES)
 }
 
 /// Ensure environment variables required for Wayland and X11 clipboard access are set.
@@ -116,67 +345,64 @@ pub fn ensure_display_env() {
     }
 }
 
-/// Read text from the local clipboard across all available backends (wl-paste, arboard, xclip, xsel).
-/// Prioritizes `text/uri-list` so file manager copies (COSMIC Files, Dolphin, Nautilus) are captured directly.
+/// Classify data offered under a file-list type.
 #[cfg(not(test))]
-pub fn get_text() -> Option<String> {
+fn typed(text: String) -> Selection {
+    match parse_clipboard_file_uris(&text) {
+        Some(paths) => Selection::Files(paths),
+        None => Selection::Text(text),
+    }
+}
+
+/// Read the local selection across the available backends (wl-paste, arboard,
+/// xclip, xsel). File-list types are asked for first, so that file manager
+/// copies keep their meaning.
+#[cfg(not(test))]
+fn get_selection() -> Option<Selection> {
     if std::env::var("WAYLAND_DISPLAY").is_err() || std::env::var("DISPLAY").is_err() {
         ensure_display_env();
     }
+    let paste = |program: &str, args: &[&str]| {
+        run_helper(program, args, None)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|text| !text.is_empty())
+    };
+    let wayland =
+        std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok();
+    let x11 = std::env::var("DISPLAY").is_ok();
+    const FILE_TYPES: [&str; 2] = ["text/uri-list", "x-special/gnome-copied-files"];
 
-    // 1. Wayland: Prioritize text/uri-list if available
-    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
-        if let Ok(output) = std::process::Command::new("wl-paste")
-            .args(["-t", "text/uri-list", "--no-newline"])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.trim().is_empty() {
-                        return Some(text);
-                    }
-                }
+    if wayland {
+        for mime in FILE_TYPES {
+            if let Some(text) = paste("wl-paste", &["-t", mime, "--no-newline"]) {
+                return Some(typed(text));
             }
         }
-
-        // 1b. Wayland: Check GNOME / COSMIC Files copied files format
-        if let Ok(output) = std::process::Command::new("wl-paste")
-            .args(["-t", "x-special/gnome-copied-files", "--no-newline"])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.trim().is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
+        if let Some(text) = paste("wl-paste", &["--no-newline"]) {
+            return Some(Selection::Text(text));
         }
-
-        // Standard text via wl-paste
-        if let Ok(output) = std::process::Command::new("wl-paste")
-            .arg("--no-newline")
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
-                }
+    }
+    if x11 {
+        for mime in FILE_TYPES {
+            let args = ["-selection", "clipboard", "-t", mime, "-o"];
+            if let Some(text) = paste("xclip", &args) {
+                return Some(typed(text));
             }
         }
     }
-
-    // 2. Native arboard
     if let Ok(mut guard) = CLIPBOARD.lock() {
         if guard.is_none() {
             *guard = Clipboard::new().ok();
         }
         if let Some(cb) = guard.as_mut() {
+            if let Ok(paths) = cb.get().file_list() {
+                if !paths.is_empty() {
+                    return Some(Selection::Files(paths));
+                }
+            }
             if let Ok(text) = cb.get_text() {
                 if !text.is_empty() {
-                    return Some(text);
+                    return Some(Selection::Text(text));
                 }
             }
             // CRITICAL: Do NOT re-create `*guard = Clipboard::new().ok()` on Err!
@@ -184,77 +410,18 @@ pub fn get_text() -> Option<String> {
             // closes the X11 connection window, destroying any active selection.
         }
     }
-
-    // 3. X11 fallback via xclip: Prioritize text/uri-list and gnome-copied-files if available
-    if std::env::var("DISPLAY").is_ok() {
-        if let Ok(output) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", "text/uri-list", "-o"])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.trim().is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
-
-        if let Ok(output) = std::process::Command::new("xclip")
-            .args([
-                "-selection",
-                "clipboard",
-                "-t",
-                "x-special/gnome-copied-files",
-                "-o",
-            ])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.trim().is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
-
-        if let Ok(output) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard", "-o"])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
-
-        // 4. X11 fallback via xsel
-        if let Ok(output) = std::process::Command::new("xsel")
-            .args(["--clipboard", "--output"])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                if let Ok(text) = String::from_utf8(output.stdout) {
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
+    if x11 {
+        return paste("xclip", &["-selection", "clipboard", "-o"])
+            .or_else(|| paste("xsel", &["--clipboard", "--output"]))
+            .map(Selection::Text);
     }
-
     None
 }
 
 /// Write text into the local clipboard and keep it available for pasting across all applications.
 #[cfg(not(test))]
-pub fn set_text(text: &str) -> anyhow::Result<()> {
+fn write_text(text: &str) -> anyhow::Result<()> {
     ensure_display_env();
-    mark_synced(text);
     let mut success = false;
 
     // 1. Persistent native arboard
@@ -268,9 +435,7 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
             } else {
                 *guard = Clipboard::new().ok();
                 if let Some(cb) = guard.as_mut() {
-                    if cb.set_text(text).is_ok() {
-                        success = true;
-                    }
+                    success = cb.set_text(text).is_ok();
                 }
             }
         }
@@ -278,133 +443,41 @@ pub fn set_text(text: &str) -> anyhow::Result<()> {
 
     // 2. Wayland native fallback via wl-copy
     // wl-copy forks into background and retains the selection across app switches
-    let mut wayland_copied = false;
-    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("wl-copy")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(text.as_bytes());
-                drop(stdin);
-                if let Ok(st) = child.wait() {
-                    if st.success() {
-                        wayland_copied = true;
-                        success = true;
-                    }
-                }
-            }
-        }
-    }
+    let wayland =
+        std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok();
+    let wayland_copied = wayland && run_helper("wl-copy", &[], Some(text.as_bytes())).is_some();
+    success |= wayland_copied;
 
     // 3. X11 fallback via xclip & xsel
     // CRITICAL: On Wayland sessions with Xwayland, running both wl-copy and xclip
     // simultaneously causes an Xwayland selection race that supersedes wl-copy.
     // Only invoke xclip/xsel if Wayland is not active or wl-copy was not successful.
     if !wayland_copied && std::env::var("DISPLAY").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(text.as_bytes());
-                drop(stdin);
-                let _ = child.wait();
-                success = true;
-            }
-        }
-
-        // 4. X11 fallback via xsel
-        if let Ok(mut child) = std::process::Command::new("xsel")
-            .args(["--clipboard", "--input"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(text.as_bytes());
-                drop(stdin);
-                let _ = child.wait();
-                success = true;
-            }
-        }
+        success |= run_helper("xclip", &["-selection", "clipboard"], Some(text.as_bytes()))
+            .is_some()
+            || run_helper("xsel", &["--clipboard", "--input"], Some(text.as_bytes())).is_some();
     }
 
-    if success {
-        info!("local clipboard updated ({} bytes)", text.len());
-        Ok(())
-    } else {
-        anyhow::bail!("failed to write clipboard via any backend")
-    }
+    anyhow::ensure!(success, "failed to write clipboard via any backend");
+    info!("local clipboard updated ({} bytes)", text.len());
+    Ok(())
 }
 
-pub fn read_if_enabled(
-    state: &crate::ipc_server::SharedState,
-    read: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    let enabled = state.lock().unwrap().clipboard_enabled;
-    if enabled {
-        read()
-    } else {
-        None
-    }
-}
-
-/// Spawn a continuous background watcher that monitors local clipboard changes
-/// and sends `Message::ClipboardSync` over `tx`. Automatically stops when `tx` is closed.
-pub fn spawn_watcher(tx: mpsc::Sender<Message>, state: crate::ipc_server::SharedState) {
-    std::thread::spawn(move || {
-        // Initialize last_seen with current clipboard content to prevent spurious startup sync
-        if let Some(initial) = read_if_enabled(&state, get_text) {
-            mark_synced(&initial);
-        }
-
-        while !tx.is_closed() {
-            if let Some(current) = read_if_enabled(&state, get_text) {
-                if !current.is_empty()
-                    && current.len() <= MAX_CLIPBOARD_BYTES
-                    && !is_already_synced(&current)
-                {
-                    info!(
-                        "clipboard changed locally ({} bytes) -> sending ClipboardSync",
-                        current.len()
-                    );
-                    mark_synced(&current);
-                    let msg = Message::ClipboardSync { text: current };
-                    if tx.blocking_send(msg).is_err() {
-                        // Channel receiver dropped, connection closed
-                        debug!("clipboard watcher: channel closed, stopping");
-                        break;
-                    }
-                }
-            }
-
-            std::thread::sleep(Duration::from_millis(350));
-        }
-    });
-}
-
-#[cfg(test)]
-static TEST_CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
-
-#[cfg(test)]
 pub fn set_text(text: &str) -> anyhow::Result<()> {
-    *TEST_CLIPBOARD.lock().unwrap() = Some(text.to_owned());
-    mark_synced(text);
+    publish_locked(Selection::Text(text.to_owned()), || write_text(text))
+}
+
+#[cfg(test)]
+pub static TEST_CLIPBOARD: Mutex<Option<Selection>> = Mutex::new(None);
+
+#[cfg(test)]
+fn write_text(text: &str) -> anyhow::Result<()> {
+    *TEST_CLIPBOARD.lock().unwrap() = Some(Selection::Text(text.to_owned()));
     Ok(())
 }
 
 #[cfg(test)]
-pub fn get_text() -> Option<String> {
+fn get_selection() -> Option<Selection> {
     TEST_CLIPBOARD.lock().unwrap().clone()
 }
 
@@ -412,18 +485,65 @@ pub fn get_text() -> Option<String> {
 mod tests {
     use super::*;
 
+    fn text(s: &str) -> Selection {
+        Selection::Text(s.into())
+    }
+
     #[test]
     fn copy_with_sync_disabled_does_not_read() {
         let state: crate::ipc_server::SharedState = Default::default();
         state.lock().unwrap().clipboard_enabled = false;
-        assert!(read_if_enabled(&state, || panic!("clipboard read")).is_none());
+        assert!(read_if_enabled::<Selection>(&state, || panic!("clipboard read")).is_none());
     }
+
     #[test]
     fn test_clipboard_rw() {
-        let test_str = "manguesechee_unit_test_content";
-        set_text(test_str).expect("set_text");
-        assert!(is_already_synced(test_str));
-        let read = get_text().expect("get_text");
-        assert_eq!(read, test_str);
+        let content = "manguesechee_unit_test_content";
+        set_text(content).expect("set_text");
+        assert_eq!(HUB.lock().unwrap().latest, Some(text(content)));
+        assert_eq!(get_selection(), Some(text(content)));
+    }
+
+    #[test]
+    fn each_machine_gets_each_change_once_and_no_echo() {
+        let mut hub = Hub::default();
+        let (to_b, mut b) = mpsc::channel(1);
+        let (to_b_again, mut b2) = mpsc::channel(4);
+        let (to_c, mut c) = mpsc::channel(1);
+        hub.subscribe("B".into(), to_b);
+        hub.subscribe("B".into(), to_b_again);
+        hub.subscribe("C".into(), to_c);
+        hub.observe(text("one"));
+        hub.deliver();
+        hub.deliver();
+        assert_eq!(b.try_recv(), Ok(text("one")));
+        assert!(b2.try_recv().is_err());
+        assert_eq!(c.try_recv(), Ok(text("one")));
+        hub.synced(text("remote"));
+        hub.observe(text("remote"));
+        hub.deliver();
+        assert!(c.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_full_queue_is_retried_and_whitespace_is_a_change() {
+        let mut hub = Hub::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        hub.subscribe("B".into(), tx);
+        hub.observe(text("x"));
+        hub.deliver();
+        hub.observe(text("x\n"));
+        hub.deliver();
+        assert_eq!(rx.try_recv(), Ok(text("x")));
+        hub.deliver();
+        assert_eq!(rx.try_recv(), Ok(text("x\n")));
+    }
+
+    #[test]
+    fn size_limit_counts_utf8_bytes() {
+        let exact = "é".repeat(MAX_CLIPBOARD_BYTES / 2);
+        assert!(fits(&exact));
+        assert!(!fits(&(exact + "a")));
+        assert!(!fits(""));
     }
 }

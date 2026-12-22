@@ -87,14 +87,9 @@ pub struct HotkeyMatcher {
     pub switch_screen: Option<HotkeyCombo>,
     pub emergency_escape: Option<HotkeyCombo>,
 
-    lctrl: bool,
-    rctrl: bool,
-    lalt: bool,
-    ralt: bool,
-    lshift: bool,
-    rshift: bool,
-    lmeta: bool,
-    rmeta: bool,
+    /// Physical modifiers currently held, per device: releasing Ctrl on one
+    /// keyboard must not forget the Ctrl still held on another.
+    held: std::collections::BTreeSet<(u64, u16)>,
 }
 
 impl HotkeyMatcher {
@@ -105,53 +100,79 @@ impl HotkeyMatcher {
             toggle_lock: HotkeyCombo::parse(&config.toggle_cursor_lock),
             switch_screen: HotkeyCombo::parse(&config.switch_screen),
             emergency_escape: HotkeyCombo::parse(&config.emergency_escape),
-            lctrl: false,
-            rctrl: false,
-            lalt: false,
-            ralt: false,
-            lshift: false,
-            rshift: false,
-            lmeta: false,
-            rmeta: false,
+            held: Default::default(),
         }
+    }
+
+    fn any(&self, keys: [KeyCode; 2]) -> bool {
+        self.held
+            .iter()
+            .any(|(_, code)| keys.iter().any(|k| k.0 == *code))
     }
 
     #[inline]
     pub fn ctrl_held(&self) -> bool {
-        self.lctrl || self.rctrl
+        self.any([KeyCode::KEY_LEFTCTRL, KeyCode::KEY_RIGHTCTRL])
     }
 
     #[inline]
     pub fn alt_held(&self) -> bool {
-        self.lalt || self.ralt
+        self.any([KeyCode::KEY_LEFTALT, KeyCode::KEY_RIGHTALT])
     }
 
     #[inline]
     pub fn shift_held(&self) -> bool {
-        self.lshift || self.rshift
+        self.any([KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_RIGHTSHIFT])
     }
 
     #[inline]
     pub fn meta_held(&self) -> bool {
-        self.lmeta || self.rmeta
+        self.any([KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA])
+    }
+
+    /// Modifiers to replay on a newly controlled peer.
+    pub fn held_modifiers(&self) -> Vec<KeyCode> {
+        let mut codes: Vec<u16> = self.held.iter().map(|(_, code)| *code).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes.into_iter().map(KeyCode).collect()
+    }
+
+    /// Forget the keys of a device that disappeared.
+    pub fn remove_device(&mut self, device: u64) {
+        self.held.retain(|(d, _)| *d != device);
+    }
+
+    /// Record a key that was already down when its device was opened.
+    pub fn track(&mut self, device: u64, key: KeyCode, pressed: bool) {
+        let modifier = matches!(
+            key,
+            KeyCode::KEY_LEFTCTRL
+                | KeyCode::KEY_RIGHTCTRL
+                | KeyCode::KEY_LEFTALT
+                | KeyCode::KEY_RIGHTALT
+                | KeyCode::KEY_LEFTSHIFT
+                | KeyCode::KEY_RIGHTSHIFT
+                | KeyCode::KEY_LEFTMETA
+                | KeyCode::KEY_RIGHTMETA
+        );
+        if modifier && pressed {
+            self.held.insert((device, key.0));
+        } else if modifier {
+            self.held.remove(&(device, key.0));
+        }
+    }
+
+    pub fn process_key(&mut self, key: KeyCode, pressed: bool) -> Option<HotkeyAction> {
+        self.process(0, key, pressed)
     }
 
     /// Feed a key event into the matcher.
     /// Updates internal modifier key tracking.
     /// Returns `Some(HotkeyAction)` if this event triggered a configured hotkey.
-    pub fn process_key(&mut self, key: KeyCode, pressed: bool) -> Option<HotkeyAction> {
+    pub fn process(&mut self, device: u64, key: KeyCode, pressed: bool) -> Option<HotkeyAction> {
         // 1. Maintain modifier states
-        match key {
-            KeyCode::KEY_LEFTCTRL => self.lctrl = pressed,
-            KeyCode::KEY_RIGHTCTRL => self.rctrl = pressed,
-            KeyCode::KEY_LEFTALT => self.lalt = pressed,
-            KeyCode::KEY_RIGHTALT => self.ralt = pressed,
-            KeyCode::KEY_LEFTSHIFT => self.lshift = pressed,
-            KeyCode::KEY_RIGHTSHIFT => self.rshift = pressed,
-            KeyCode::KEY_LEFTMETA => self.lmeta = pressed,
-            KeyCode::KEY_RIGHTMETA => self.rmeta = pressed,
-            _ => {}
-        }
+        self.track(device, key, pressed);
 
         // Shortcuts only trigger on key-down
         if !pressed {
@@ -205,18 +226,6 @@ impl HotkeyMatcher {
         }
 
         None
-    }
-
-    /// Reset all held modifier tracking states (e.g. after mode switch or breakout).
-    pub fn reset_modifiers(&mut self) {
-        self.lctrl = false;
-        self.rctrl = false;
-        self.lalt = false;
-        self.ralt = false;
-        self.lshift = false;
-        self.rshift = false;
-        self.lmeta = false;
-        self.rmeta = false;
     }
 }
 
@@ -311,5 +320,20 @@ mod tests {
 
         // Pressing Right Arrow alone should not trigger switch
         assert_eq!(matcher.process_key(KeyCode::KEY_RIGHT, true), None);
+    }
+
+    #[test]
+    fn modifiers_are_tracked_per_keyboard() {
+        let mut matcher = HotkeyMatcher::from_config(&HotkeyConfig::default());
+        matcher.process(1, KeyCode::KEY_LEFTCTRL, true);
+        matcher.process(2, KeyCode::KEY_LEFTCTRL, true);
+        matcher.process(2, KeyCode::KEY_LEFTCTRL, false);
+        matcher.process(2, KeyCode::KEY_LEFTALT, true);
+        assert_eq!(
+            matcher.process(2, KeyCode::KEY_ESC, true),
+            Some(HotkeyAction::EmergencyEscape)
+        );
+        matcher.remove_device(1);
+        assert!(!matcher.ctrl_held());
     }
 }

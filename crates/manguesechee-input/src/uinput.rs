@@ -92,10 +92,10 @@ impl MouseInjector {
                     MouseButton::Other(5) => Key::BTN_EXTRA.code(),
                     MouseButton::Other(_) => return Ok(()),
                 };
+                // Record the press first: a failed write may still have reached
+                // the kernel. Forget it only once the release was written.
                 if *pressed {
                     self.held_buttons.insert(code);
-                } else {
-                    self.held_buttons.remove(&code);
                 }
                 self.device
                     .emit(&[
@@ -103,6 +103,9 @@ impl MouseInjector {
                         syn(),
                     ])
                     .context("emit MouseButton")?;
+                if !*pressed {
+                    self.held_buttons.remove(&code);
+                }
             }
             InputEvent::MouseScroll { dx, dy } => {
                 let mut evs: Vec<EvdevEvent> = Vec::with_capacity(3);
@@ -145,7 +148,7 @@ impl MouseInjector {
             }
         }
         evs.push(syn());
-        let _ = self.device.emit(&evs);
+        self.device.emit(&evs).context("release mouse buttons")?;
         self.held_buttons.clear();
         Ok(())
     }
@@ -192,8 +195,6 @@ impl KeyboardInjector {
             InputEvent::Key { key, pressed } => {
                 if *pressed {
                     self.held_keys.insert(key.0);
-                } else {
-                    self.held_keys.remove(&key.0);
                 }
                 self.device
                     .emit(&[
@@ -201,6 +202,9 @@ impl KeyboardInjector {
                         syn(),
                     ])
                     .context("emit Key")?;
+                if !*pressed {
+                    self.held_keys.remove(&key.0);
+                }
             }
             InputEvent::KeySync { pressed_keys } => {
                 let target_set: HashSet<u16> = pressed_keys.iter().map(|k| k.0).collect();
@@ -233,7 +237,7 @@ impl KeyboardInjector {
                 evs.push(EvdevEvent::new(EventType::KEY, code, 0));
             }
             evs.push(syn());
-            let _ = self.device.emit(&evs);
+            self.device.emit(&evs).context("release keys")?;
             self.held_keys.clear();
         }
         Ok(())

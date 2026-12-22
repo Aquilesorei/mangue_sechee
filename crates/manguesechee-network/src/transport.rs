@@ -19,7 +19,13 @@ const MAX_FRAME: usize = 64 * 1024 * 1024; // 64 MiB — large enough for FileTr
 async fn write_msg(w: &mut (impl AsyncWriteExt + Unpin), msg: &Message) -> anyhow::Result<()> {
     let bytes = bincode::serde::encode_to_vec(msg, bincode::config::standard())
         .context("encode message")?;
-    let len = bytes.len() as u32;
+    // Refuse here what the peer would refuse, before any byte is on the wire.
+    anyhow::ensure!(
+        bytes.len() <= MAX_FRAME,
+        "frame too large: {} bytes",
+        bytes.len()
+    );
+    let len = u32::try_from(bytes.len()).context("frame length")?;
     w.write_all(&len.to_be_bytes())
         .await
         .context("write length")?;
@@ -34,8 +40,9 @@ async fn read_msg(r: &mut (impl AsyncReadExt + Unpin)) -> anyhow::Result<Message
     anyhow::ensure!(len <= MAX_FRAME, "frame too large: {len} bytes");
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf).await.context("read payload")?;
-    let (msg, _) = bincode::serde::decode_from_slice(&buf, bincode::config::standard())
+    let (msg, used) = bincode::serde::decode_from_slice(&buf, bincode::config::standard())
         .context("decode message")?;
+    anyhow::ensure!(used == len, "trailing bytes in frame");
     Ok(msg)
 }
 
@@ -318,5 +325,25 @@ impl TcpReceiver {
             StreamReader::TlsClient(r) => read_msg(r).await,
             StreamReader::TlsServer(r) => read_msg(r).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn frame_lengths_are_checked_both_ways() {
+        let huge = Message::ClipboardSync {
+            text: "x".repeat(MAX_FRAME),
+        };
+        let mut wire = Vec::new();
+        assert!(write_msg(&mut wire, &huge).await.is_err());
+        assert!(wire.is_empty());
+
+        write_msg(&mut wire, &Message::Ping).await.unwrap();
+        wire[3] += 1;
+        wire.push(0);
+        assert!(read_msg(&mut wire.as_slice()).await.is_err());
     }
 }

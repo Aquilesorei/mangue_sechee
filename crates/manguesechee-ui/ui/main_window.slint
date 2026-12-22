@@ -103,6 +103,7 @@ export component MainWindow inherits Window {
     callback randomize-display-name();
     callback rename-peer(string, string);
     callback auto-detect-screen();
+    in-out property <string> dismissed-error: "";
     callback save-topology(string);
     callback save-topology-grid(string, int, int);
     callback filter-logs-level(int);

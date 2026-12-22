@@ -67,7 +67,7 @@ export component SettingsView inherits ScrollView {
                     spacing: 10px;
                     Text { text: "Operational Role:"; width: 140px; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
                     ComboBox {
-                        model: ["Both (Controller & Controlled Peer)", "Controller only (Send local inputs)", "Peer only (Receive remote inputs)"];
+                        model: ["Both (connect to saved peers and accept control)", "Receive only (never connect automatically)"];
                         current-index: root.setting-role;
                         selected => { root.setting-role = self.current-index; }
                         horizontal-stretch: 1;
@@ -223,16 +223,18 @@ export component SettingsView inherits ScrollView {
                     spacing: 10px;
                     Text { text: "Switch Screen (Jump):"; width: 140px; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
                     ComboBox {
-                        model: ["Ctrl+Alt+Right (Recommended)", "Ctrl+Alt+Left", "Pause / Break", "F12", "Disabled"];
-                        current-index: root.setting-hotkey-switch == "Ctrl+Alt+Left" ? 1
-                            : (root.setting-hotkey-switch == "Pause / Break" || root.setting-hotkey-switch == "Pause" ? 2
-                            : (root.setting-hotkey-switch == "F12" ? 3
-                            : (root.setting-hotkey-switch == "Disabled" || root.setting-hotkey-switch == "None" ? 4 : 0)));
+                        model: ["Ctrl+Alt+Tab (Default)", "Ctrl+Alt+Right", "Ctrl+Alt+Left", "Pause / Break", "F12", "Disabled"];
+                        current-index: root.setting-hotkey-switch == "Ctrl+Alt+Right" ? 1
+                            : (root.setting-hotkey-switch == "Ctrl+Alt+Left" ? 2
+                            : (root.setting-hotkey-switch == "Pause / Break" || root.setting-hotkey-switch == "Pause" ? 3
+                            : (root.setting-hotkey-switch == "F12" ? 4
+                            : (root.setting-hotkey-switch == "Disabled" || root.setting-hotkey-switch == "None" ? 5 : 0))));
                         selected => {
-                            root.setting-hotkey-switch = self.current-index == 1 ? "Ctrl+Alt+Left"
-                                : (self.current-index == 2 ? "Pause"
-                                : (self.current-index == 3 ? "F12"
-                                : (self.current-index == 4 ? "Disabled" : "Ctrl+Alt+Right")));
+                            root.setting-hotkey-switch = self.current-index == 1 ? "Ctrl+Alt+Right"
+                                : (self.current-index == 2 ? "Ctrl+Alt+Left"
+                                : (self.current-index == 3 ? "Pause"
+                                : (self.current-index == 4 ? "F12"
+                                : (self.current-index == 5 ? "Disabled" : "Ctrl+Alt+Tab"))));
                         }
                         horizontal-stretch: 1;
                     }

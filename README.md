@@ -8,64 +8,52 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20(Wayland%20%2F%20X11)-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green.svg)](#license)
 
-**Manguesechee** is a modern, ultra-low latency software KVM for Linux. It allows you to control multiple computers seamlessly with a single keyboard and mouse over your local network.
+**Manguesechee** is a software KVM for Linux. Use one keyboard and mouse across computers on your LAN. Each computer keeps its own display. Manguesechee shares input and clipboard data without streaming video.
 
-Simply glide your mouse cursor past the edge of your screen to take control of an adjacent machine. No video capture or screen streaming is involved — only raw, encrypted hardware input events and clipboard data are transmitted.
+- Arrange machines on a grid and switch by moving through a screen edge or pressing **Ctrl+Alt+Arrow**.
+- Discover peers with mDNS or connect directly by hostname, IPv4, or IPv6. Control and file connections require TLS 1.3.
+- Copy text, files, and folders between desktops. The CLI can wait for the receiving agent to confirm delivery.
+- Manage connections from the Slint desktop app, a compatible system tray, or the CLI with JSON and Waybar output.
 
----
+## Requirements
 
-## Features
-
-- **2D Grid Topology & Edge Gliding**: Arrange screens on an arbitrary $(x, y)$ coordinate grid. Features proportional resolution normalization ($y/H$), customizable edge resistance dwell delay, and focus anti-fight protection.
-- **TLS 1.3 Encryption & Secure Pairing**: Control and file connections require TLS 1.3. Compare the six-digit code on both devices and approve the pairing on each. The agents remember the approved certificates.
-- **Seamless Text & File Clipboard**: Syncs clipboard text in real-time. Supports direct file and directory drag-and-drop transfers with automatic dual-path streaming (fast-path inline for files ≤ 15MB, dedicated background channel for large files).
-- **Native Slint GUI**: Hardware-accelerated desktop interface featuring an interactive 2D monitor canvas, nudge controls, topology presets, and live journal logs.
-- **System Tray & Minimize-to-Tray**: Native FreeDesktop/KDE `StatusNotifierItem` tray icon (compatible with **COSMIC**, **KDE Plasma**, **GNOME**, and **Sway/Waybar**). Closing the window hides it to tray while keeping input forwarding active.
-- **Powerful CLI (`manguesechee-cli`)**: Full terminal management with `--waybar` JSON widget output, scriptable session controls, hotkey toggles, and daemon management.
-
----
-
-## Documentation
-
-Detailed documentation is available in the [`docs/`](docs/) directory:
-
-- **[Architecture & Internal Design](docs/architecture.md)** — Explains the kernel `evdev`/`uinput` subsystem, network wire protocol, coordinate routing, and IPC architecture.
-- **[Complete Usage Guide](docs/usage.md)** — Detailed walkthrough for the Slint GUI, CLI reference, Waybar/Polybar status bar integration, window manager hotkeys (Sway, Hyprland, i3), and `config.toml` options.
-
----
+- Linux with Wayland or X11 and access to `/dev/input/event*` and `/dev/uinput`.
+- A LAN connection between machines. The default ports are **TCP 24800** for control and files and **UDP 5353** for optional mDNS discovery.
+- Rust 1.92 or newer and Cargo to build from source. The [installer](dist/install.sh) checks the toolchain and installs build dependencies.
 
 ## Quick Start
 
-### 1. Automated Installation (Recommended)
-
-Run the automated installer on Kali Linux (Rolling), Debian, Ubuntu, Pop!_OS or Fedora/RHEL:
+From the repository root on **each computer**, run the installer with `sudo` from your desktop account. It builds and installs a native package on Kali Rolling, Debian, Ubuntu, Pop!_OS, Fedora, and RHEL.
 
 ```sh
 sudo ./dist/install.sh
 ```
 
-On Kali Rolling, run this command from your desktop account using `sudo`. It builds a native Debian package and installs it through APT. To update an existing installation, pull the latest source and run the same command again.
+The installer configures input device permissions, the systemd user service, desktop autostart, and firewall rules for firewalld or UFW. If the new group memberships have not taken effect, sign out and back in.
 
-This compiles optimized release binaries, sets up `/dev/uinput` udev rules, adds your user to the `input` and `uinput` groups, opens firewall ports (`24800/tcp`, `5353/udp`), and registers the systemd user service.
+1. Open `manguesechee-ui` on both machines as your desktop user.
+2. On the machine with your keyboard and mouse, open **Peers**. Select **Connect** next to the other machine or use **+ Connect Machine** and enter its address, such as `192.168.1.50:24800`.
+3. Compare the six-digit codes. If they match, choose **Confirm & Pair** on both machines within two minutes. Reject unexpected requests or mismatched codes.
+4. In **Screen Topology**, place the peer on the correct side. Flick the pointer through that edge away from the corners, or use **Ctrl+Alt+Arrow**.
 
-### 2. Manual Build
-
-```sh
-# Build all release binaries
-cargo build --release --workspace
-
-# Run the GUI
-./target/release/manguesechee-ui
-
-# Or inspect status via CLI
-./target/release/manguesechee-cli status
-```
-
----
+**Press Ctrl+Alt+Escape to return control to the local machine.** Scroll Lock toggles edge switching.
 
 ### Upgrading paired devices
 
-Upgrade both agents together. The first connection after upgrading asks you to pair again. Your saved screen layout stays in `config.toml`. Open the GUI on both devices to compare and approve the code. For a headless agent, run `manguesechee-cli pairings` and then `manguesechee-cli approve <request>` on each machine.
+Update the source on both machines and rerun `sudo ./dist/install.sh` on each. The installer preserves saved layouts. Legacy pairings without a saved certificate fingerprint require approval again. See [installation and upgrades](docs/usage.md#installation-and-upgrades) for service checks.
+
+### Manual build
+
+```sh
+cargo build --release --workspace --locked
+```
+
+The binaries are in `target/release/`. A Cargo build leaves device permissions and services unchanged. See [running from source](docs/usage.md#running-from-source) for setup and launch commands.
+
+## Documentation
+
+- [Usage guide](docs/usage.md) covers [headless pairing](docs/usage.md#pairing-from-the-terminal), [file transfers](docs/usage.md#clipboard-and-file-transfers), [configuration](docs/usage.md#configuration), desktop shortcuts, and [troubleshooting](docs/usage.md#troubleshooting).
+- [Architecture](docs/architecture.md) describes discovery, session authentication, input routing, clipboard delivery, and local IPC.
 
 ## Workspace Crates
 
@@ -82,4 +70,4 @@ Upgrade both agents together. The first connection after upgrading asks you to p
 
 ## License
 
-Dual-licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+Dual-licensed under either MIT or Apache-2.0 at your option.

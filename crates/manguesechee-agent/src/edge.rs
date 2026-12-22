@@ -163,6 +163,18 @@ impl EdgeDetector {
         self.entry_cooldown = Some((Instant::now(), Duration::from_millis(400)));
     }
 
+    /// A crossing that found no destination keeps the pointer on the edge, so
+    /// a new outward push is required.
+    pub fn reject(&mut self, edge: Edge) {
+        match edge {
+            Edge::Right => self.x = self.width - 1.0,
+            Edge::Left => self.x = 0.0,
+            Edge::Bottom => self.y = self.height - 1.0,
+            Edge::Top => self.y = 0.0,
+        }
+        self.contact_start = None;
+    }
+
     /// Apply a relative mouse delta.
     pub fn update(&mut self, dx: i32, dy: i32) -> Option<Edge> {
         self.x += dx as f64;
@@ -190,7 +202,7 @@ impl EdgeDetector {
 
         if self.x >= self.width {
             if is_allowed(Edge::Right, self.allowed_edge) {
-                if self.y < self.corner_deadzone || self.y > (self.height - self.corner_deadzone) {
+                if self.y < self.corner_deadzone || self.y >= (self.height - self.corner_deadzone) {
                     self.x = self.width - 1.0;
                 } else {
                     candidate = Some(Edge::Right);
@@ -200,7 +212,7 @@ impl EdgeDetector {
             }
         } else if self.x < 0.0 {
             if is_allowed(Edge::Left, self.allowed_edge) {
-                if self.y < self.corner_deadzone || self.y > (self.height - self.corner_deadzone) {
+                if self.y < self.corner_deadzone || self.y >= (self.height - self.corner_deadzone) {
                     self.x = 0.0;
                 } else {
                     candidate = Some(Edge::Left);
@@ -212,7 +224,7 @@ impl EdgeDetector {
 
         if self.y >= self.height {
             if is_allowed(Edge::Bottom, self.allowed_edge) {
-                if self.x < self.corner_deadzone || self.x > (self.width - self.corner_deadzone) {
+                if self.x < self.corner_deadzone || self.x >= (self.width - self.corner_deadzone) {
                     self.y = self.height - 1.0;
                 } else {
                     candidate = Some(Edge::Bottom);
@@ -222,7 +234,7 @@ impl EdgeDetector {
             }
         } else if self.y < 0.0 {
             if is_allowed(Edge::Top, self.allowed_edge) {
-                if self.x < self.corner_deadzone || self.x > (self.width - self.corner_deadzone) {
+                if self.x < self.corner_deadzone || self.x >= (self.width - self.corner_deadzone) {
                     self.y = 0.0;
                 } else {
                     candidate = Some(Edge::Top);
@@ -486,5 +498,22 @@ mod tests {
         // High speed fling towards edge during cooldown is suppressed
         let crossed = detector.update(2000, 0);
         assert_eq!(crossed, None);
+    }
+
+    #[test]
+    fn corner_dead_zones_are_symmetric() {
+        for (y, crosses) in [(49, false), (50, true), (1029, true), (1030, false)] {
+            let mut edge = EdgeDetector::new(1920, 1080).with_settings(50, 0, false, 1);
+            edge.update(0, y - 540);
+            assert_eq!(edge.update(2000, 0).is_some(), crosses, "y = {y}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_crossing_needs_a_new_push() {
+        let mut edge = EdgeDetector::new(1920, 1080).with_settings(0, 0, false, 0);
+        assert_eq!(edge.update(5000, 0), Some(Edge::Right));
+        edge.reject(Edge::Right);
+        assert_eq!(edge.update(-1, 0), None);
     }
 }

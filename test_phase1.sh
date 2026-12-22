@@ -1,24 +1,12 @@
 #!/usr/bin/env bash
-set -e
+# Two-agent pairing, transfer and disconnect scenario. It runs on temporary
+# directories with simulated devices and never touches a running agent.
+set -euo pipefail
 cd "$(dirname "$0")"
 
-BIN=./target/debug/manguesechee-agent
+isolated=$(mktemp -d)
+trap 'rm -rf "$isolated"' EXIT
 
-pkill -f manguesechee-agent 2>/dev/null || true
-sleep 0.3
-
-RUST_LOG=info "$BIN" --port 24800 >listener.log 2>&1 &
-LPID=$!
-sleep 0.5
-
-RUST_LOG=info "$BIN" --port 24801 --connect 127.0.0.1:24800 >connector.log 2>&1
-sleep 0.3
-
-kill $LPID 2>/dev/null || true
-wait $LPID 2>/dev/null || true
-
-echo "=== connector ==="
-cat connector.log
-echo ""
-echo "=== listener ==="
-cat listener.log
+env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+    XDG_CONFIG_HOME="$isolated/config" XDG_CACHE_HOME="$isolated/cache" XDG_RUNTIME_DIR="$isolated/run" \
+    timeout 600 cargo test -p manguesechee-agent integration_tests -- --nocapture

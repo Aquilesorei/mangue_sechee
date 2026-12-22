@@ -2,6 +2,7 @@
 name    = "manguesechee-core"
 version = "0.2.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "Shared types, protocol, topology and configuration for Manguesechee"
 
 [dependencies]
@@ -15,4 +16,5 @@ toml       = { workspace = true }
 dirs       = { workspace = true }
 uuid       = { workspace = true }
 rand       = { workspace = true }
+serde_json = { workspace = true }
 

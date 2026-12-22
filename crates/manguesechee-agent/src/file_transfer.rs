@@ -3,12 +3,13 @@ use crate::ipc_server::SharedState;
 use anyhow::{ensure, Context};
 use manguesechee_core::ipc::{FileTransferInfo, TransferHistoryEntry};
 use manguesechee_core::protocol::{FileInfo, Message};
-use manguesechee_network::transport::{TcpSender, TcpTransport, Transport};
+use manguesechee_network::transport::{TcpTransport, Transport};
 use rustix::fs::{mkdirat, openat, Mode, OFlags};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 pub const CHUNK_SIZE: usize = 64 * 1024;
@@ -153,7 +154,11 @@ impl ActiveReceiver {
         self.bytes_received += data.len() as u64;
         Ok(())
     }
-    fn finish(self, publish: impl FnOnce(&[PathBuf]) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    /// Publish the tree and return its final directory.
+    fn finish(
+        self,
+        publish: impl FnOnce(&[PathBuf]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<PathBuf> {
         ensure!(
             self.entries.iter().all(|e| e.size == e.received),
             "incomplete files"
@@ -165,12 +170,14 @@ impl ActiveReceiver {
             .context("missing staging parent")?;
         let completed = parent.join(format!("received-{}", uuid::Uuid::new_v4()));
         std::fs::rename(self.staging.path(), &completed)?;
+        // Retention orders deliveries by completion, not by first byte.
+        File::open(&completed)?.set_modified(std::time::SystemTime::now())?;
         let paths: Vec<_> = self.tops.iter().map(|top| completed.join(top)).collect();
         if let Err(e) = publish(&paths) {
             let _ = std::fs::remove_dir_all(completed);
             return Err(e);
         }
-        Ok(())
+        Ok(completed)
     }
 }
 
@@ -241,9 +248,24 @@ impl Drop for Progress {
     }
 }
 
+struct Incoming {
+    receiver: ActiveReceiver,
+    progress: Progress,
+    touched: Instant,
+    /// Local selection changes seen when the offer arrived.
+    revision: u64,
+}
+
 #[derive(Default)]
 pub struct FileReceiver {
-    active: HashMap<String, (ActiveReceiver, Progress)>,
+    active: HashMap<String, Incoming>,
+}
+
+fn ensure_sharing(state: &SharedState) -> anyhow::Result<()> {
+    let s = state.lock().unwrap();
+    ensure!(s.clipboard_enabled, "clipboard disabled");
+    ensure!(s.file_transfer_enabled, "file transfer disabled");
+    Ok(())
 }
 
 impl FileReceiver {
@@ -255,10 +277,7 @@ impl FileReceiver {
         background: bool,
         state: &SharedState,
     ) -> anyhow::Result<()> {
-        ensure!(
-            state.lock().unwrap().clipboard_enabled,
-            "clipboard disabled"
-        );
+        ensure_sharing(state)?;
         let limits = manguesechee_core::config::load()?.clipboard;
         let limit = if background {
             limits.background_limit_mb
@@ -278,9 +297,22 @@ impl FileReceiver {
             total,
             u64::from(limit) * 1024 * 1024,
         )?;
-        self.active.insert(id, (receiver, progress));
+        self.active.insert(
+            id,
+            Incoming {
+                receiver,
+                progress,
+                touched: Instant::now(),
+                revision: crate::clipboard::revision(),
+            },
+        );
         Ok(())
     }
+    /// Drop transfers whose sender went silent, with their temporary files.
+    pub fn expire(&mut self, idle: Duration) {
+        self.active.retain(|_, t| t.touched.elapsed() < idle);
+    }
+    /// Any failure ends the transfer and frees what it holds.
     pub fn handle_chunk(
         &mut self,
         id: &str,
@@ -289,34 +321,39 @@ impl FileReceiver {
         data: &[u8],
         state: &SharedState,
     ) -> anyhow::Result<()> {
-        ensure!(
-            state.lock().unwrap().file_transfer_enabled,
-            "transfer disabled"
-        );
-        let (receiver, progress) = self.active.get_mut(id).context("unknown transfer")?;
-        if let Err(e) = receiver.write_chunk(index, offset, data) {
+        let t = self.active.get_mut(id).context("unknown transfer")?;
+        let written =
+            ensure_sharing(state).and_then(|()| t.receiver.write_chunk(index, offset, data));
+        if let Err(e) = written {
             self.active.remove(id);
             return Err(e);
         }
-        progress.update(receiver.bytes_received);
+        t.touched = Instant::now();
+        t.progress.update(t.receiver.bytes_received);
         Ok(())
     }
     pub fn handle_done(&mut self, id: &str, state: &SharedState) -> anyhow::Result<()> {
-        let (receiver, progress) = self.active.remove(id).context("unknown transfer")?;
-        ensure!(
-            state.lock().unwrap().file_transfer_enabled,
-            "transfer disabled"
-        );
-        let name = receiver.name.clone();
-        let total = receiver.total;
-        ensure!(
-            state.lock().unwrap().clipboard_enabled,
-            "clipboard disabled"
-        );
-        receiver.finish(file_clipboard::set_file_clipboard)?;
-        progress.completed(name.clone(), total, true);
-        file_clipboard::clean_old_staged_dirs();
-        file_clipboard::show_notification("Manguesechee", &format!("Ready to paste: {name}"));
+        let t = self.active.remove(id).context("unknown transfer")?;
+        ensure_sharing(state)?;
+        let name = t.receiver.name.clone();
+        let total = t.receiver.total;
+        // Something copied here during the transfer wins over the delivery.
+        let superseded = crate::clipboard::revision() != t.revision;
+        let completed = t.receiver.finish(|paths| {
+            if superseded {
+                Ok(())
+            } else {
+                file_clipboard::set_file_clipboard(paths)
+            }
+        })?;
+        t.progress.completed(name.clone(), total, true);
+        file_clipboard::clean_old_staged_dirs(&completed);
+        let body = if superseded {
+            format!("Received {name} in {}", completed.display())
+        } else {
+            format!("Ready to paste: {name}")
+        };
+        file_clipboard::show_notification("Manguesechee", &body);
         Ok(())
     }
 }
@@ -351,124 +388,25 @@ pub fn notify_premature_paste_if_transferring(ipc_state: &SharedState) {
     }
 }
 
-/// Send files <= 15 MB inline over the primary connection.
-pub async fn send_fast_transfer(
-    transfer_id: String,
-    files: Vec<FileInfo>,
-    disk_paths: Vec<PathBuf>,
-    total_size: u64,
-    sender: &mut TcpSender,
-    acknowledgments: &mut tokio::sync::mpsc::Receiver<String>,
-    ipc_state: &SharedState,
-) -> anyhow::Result<()> {
-    let first_name = files
-        .first()
-        .map(|f| f.filename.clone())
-        .unwrap_or_else(|| "files".into());
-    info!(
-        "sending fast-path files: '{first_name}' ({} bytes)",
-        total_size
-    );
-
-    let size_str = file_clipboard::format_bytes(total_size);
-    let start_msg = if files.len() == 1 {
-        format!("📤 Envoi de '{first_name}' ({size_str})…")
-    } else {
-        format!("📤 Envoi de {} fichiers ({size_str})…", files.len())
-    };
-    file_clipboard::show_notification("Manguesechee", &start_msg);
-
-    let progress = Progress::start(&transfer_id, &first_name, total_size, false, ipc_state)?;
-    sender
-        .send(&Message::FileTransferOffer {
-            transfer_id: transfer_id.clone(),
-            files: files.clone(),
-            total_size,
-            is_background: false,
-        })
-        .await?;
-
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut total_sent = 0u64;
-
-    for (idx, (entry, path)) in files.iter().zip(&disk_paths).enumerate() {
-        if entry.is_directory {
-            continue;
-        }
-        let mut f = File::open(path)?;
-        let mut offset = 0u64;
-        let file_len = f.metadata()?.len();
-
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            let is_last = offset + (n as u64) >= file_len;
-            sender
-                .send(&Message::FileTransferChunk {
-                    transfer_id: transfer_id.clone(),
-                    file_index: idx,
-                    offset,
-                    data: buf[..n].to_vec(),
-                    is_last_chunk: is_last,
-                })
-                .await?;
-
-            offset += n as u64;
-            total_sent += n as u64;
-
-            {
-                let mut s = ipc_state.lock().unwrap();
-                if let Some(t) = s
-                    .active_transfers
-                    .iter_mut()
-                    .find(|t| t.transfer_id == transfer_id)
-                {
-                    t.bytes_transferred = total_sent;
-                }
-            }
-
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-    }
-
-    sender
-        .send(&Message::FileTransferDone {
-            transfer_id: transfer_id.clone(),
-        })
-        .await?;
-
-    let confirmed =
-        tokio::time::timeout(std::time::Duration::from_secs(30), acknowledgments.recv()).await?;
-    ensure!(
-        confirmed.as_deref() == Some(&transfer_id),
-        "missing file acknowledgment"
-    );
-    progress.completed(first_name.clone(), total_size, false);
-    info!("fast-path file transfer completed ({} bytes)", total_size);
-    let done_msg = if files.len() == 1 {
-        format!("✅ Envoi terminé : '{first_name}'")
-    } else {
-        format!("✅ Envoi terminé de {} fichiers", files.len())
-    };
-    file_clipboard::show_notification("Manguesechee", &done_msg);
-    Ok(())
-}
-
-/// Spawns a dedicated background task to stream files > 15 MB over a secondary TCP connection.
-pub fn spawn_background_sender(
-    peer_addr: String,
-    files: Vec<FileInfo>,
-    disk_paths: Vec<PathBuf>,
-    total_size: u64,
-    state: SharedState,
-) {
+/// Inventory a copied file selection and stream it to `peer_addr` on its own
+/// connection, so neither the walk nor the data delays input control.
+pub fn share(peer_addr: String, paths: Vec<PathBuf>, state: SharedState) {
     tokio::spawn(async move {
         let id = uuid::Uuid::new_v4().to_string();
-        if let Err(e) =
-            send_background(&peer_addr, &id, files, disk_paths, total_size, &state).await
-        {
+        let sent = async {
+            let (files, disk, total) =
+                tokio::task::spawn_blocking(move || file_clipboard::collect_checked(&paths))
+                    .await??;
+            let limit = manguesechee_core::config::load()?
+                .clipboard
+                .background_limit_mb;
+            ensure!(
+                total <= u64::from(limit) * 1024 * 1024,
+                "selection exceeds the {limit} MiB transfer limit"
+            );
+            send_background(&peer_addr, &id, files, disk, total, &state).await
+        };
+        if let Err(e) = sent.await {
             warn!("file transfer failed: {e:#}");
             state.lock().unwrap().last_error = Some(format!("File transfer failed: {e}"));
         }
@@ -572,15 +510,19 @@ async fn run_background_stream(
                 break;
             }
             let is_last = offset + (n as u64) >= file_len;
-            transport
-                .send(&Message::FileTransferChunk {
+            // Turning sharing off stops the data already being sent.
+            ensure_sharing(ipc_state)?;
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                transport.send(&Message::FileTransferChunk {
                     transfer_id: transfer_id.clone(),
                     file_index: idx,
                     offset,
                     data: buf[..n].to_vec(),
                     is_last_chunk: is_last,
-                })
-                .await?;
+                }),
+            )
+            .await??;
 
             offset += n as u64;
             total_sent += n as u64;
@@ -621,8 +563,8 @@ pub async fn handle_incoming_file_channel(
     init_transfer_id: String,
     ipc_state: SharedState,
 ) -> anyhow::Result<()> {
-    if !ipc_state.lock().unwrap().file_transfer_enabled {
-        warn!("incoming file channel for transfer {init_transfer_id} rejected — file transfer disabled");
+    if let Err(e) = ensure_sharing(&ipc_state) {
+        warn!("incoming file channel for transfer {init_transfer_id} rejected — {e}");
         return Ok(());
     }
     let mut receiver = FileReceiver::default();
@@ -631,7 +573,7 @@ pub async fn handle_incoming_file_channel(
         files,
         total_size,
         is_background: true,
-    } = transport.receive().await?
+    } = tokio::time::timeout(Duration::from_secs(10), transport.receive()).await??
     else {
         anyhow::bail!("expected a background offer");
     };
@@ -651,7 +593,8 @@ pub async fn handle_incoming_file_channel(
                 receiver.handle_chunk(&id, file_index, offset, &data, &ipc_state)?
             }
             Message::FileTransferDone { transfer_id: id } if id == transfer_id => {
-                receiver.handle_done(&transfer_id, &ipc_state)?;
+                // Publishing talks to the desktop; keep the runtime moving.
+                tokio::task::block_in_place(|| receiver.handle_done(&transfer_id, &ipc_state))?;
                 transport
                     .send(&Message::FileReceived { transfer_id })
                     .await?;
@@ -702,7 +645,8 @@ mod tests {
             assert_eq!(std::fs::read(paths[0].join("a"))?, b"abc");
             assert_eq!(std::fs::metadata(paths[0].join("b"))?.len(), 0);
             Ok(())
-        })
+        })?;
+        Ok(())
     }
     #[test]
     fn interrupted_or_invalid_files_never_publish() -> anyhow::Result<()> {
@@ -725,6 +669,29 @@ mod tests {
         let root = File::open(base.path())?;
         std::os::unix::fs::symlink(base.path(), base.path().join("link"))?;
         assert!(open_entry(&root, Path::new("link/a"), EntryAccess::CreateFile).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn silent_or_revoked_transfers_release_their_files() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        let state: SharedState = Default::default();
+        let mut files = FileReceiver::default();
+        let incoming = |id: &str| -> anyhow::Result<Incoming> {
+            Ok(Incoming {
+                receiver: ActiveReceiver::new(base.path(), vec![entry("a", 2)], 2, 2)?,
+                progress: Progress::start(id, "a", 2, true, &state)?,
+                touched: Instant::now(),
+                revision: 0,
+            })
+        };
+        files.active.insert("1".into(), incoming("1")?);
+        files.expire(Duration::ZERO);
+        files.active.insert("2".into(), incoming("2")?);
+        state.lock().unwrap().clipboard_enabled = false;
+        assert!(files.handle_chunk("2", 0, 0, b"a", &state).is_err());
+        assert!(state.lock().unwrap().active_transfers.is_empty());
+        assert_eq!(std::fs::read_dir(base.path())?.count(), 0);
         Ok(())
     }
 }

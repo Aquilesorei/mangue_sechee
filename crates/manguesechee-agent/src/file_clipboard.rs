@@ -135,11 +135,22 @@ pub fn collect_checked(paths: &[PathBuf]) -> anyhow::Result<(Vec<FileInfo>, Vec<
     let mut files = Vec::new();
     let mut disk = Vec::new();
     let mut total = 0;
+    let mut used = std::collections::HashSet::new();
     for path in paths {
         let name = path
             .file_name()
-            .ok_or_else(|| anyhow::anyhow!("missing filename"))?;
-        visit(path, Path::new(name), &mut files, &mut disk, &mut total)?;
+            .and_then(|n| n.to_str())
+            .context("missing filename")?;
+        let mut unique = name.to_owned();
+        let mut copy = 1;
+        while !used.insert(unique.clone()) {
+            copy += 1;
+            unique = match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
+                Some((stem, ext)) => format!("{stem} ({copy}).{ext}"),
+                None => format!("{name} ({copy})"),
+            };
+        }
+        visit(path, Path::new(&unique), &mut files, &mut disk, &mut total)?;
     }
     Ok((files, disk, total))
 }
@@ -153,40 +164,61 @@ pub fn staging_base() -> anyhow::Result<PathBuf> {
     Ok(base)
 }
 
-pub fn clean_old_staged_dirs() {
-    let Ok(base) = staging_base() else {
+/// Partial receptions left by a process that was killed.
+pub fn remove_interrupted_receives() {
+    let entries = staging_base().ok().and_then(|b| std::fs::read_dir(b).ok());
+    for entry in entries.into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".incoming-")
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn clean_old_staged_dirs(keep: &Path) {
+    let Some(base) = keep.parent() else {
         return;
     };
-    if let Ok(entries) = std::fs::read_dir(&base) {
+    if let Ok(entries) = std::fs::read_dir(base) {
         let mut dirs: Vec<_> = entries
             .flatten()
             .filter(|e| {
-                e.file_name().as_encoded_bytes().starts_with(b"received-") && e.path().is_dir()
+                e.file_name().as_encoded_bytes().starts_with(b"received-")
+                    && e.path().is_dir()
+                    && e.path() != keep
             })
             .collect();
-        // Keep up to 5 most recent transfer dirs
-        if dirs.len() > 5 {
+        // Keep up to 5 most recent transfer dirs, `keep` included
+        if dirs.len() > 4 {
             dirs.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-            for entry in dirs.iter().take(dirs.len().saturating_sub(5)) {
-                let _ = std::fs::remove_dir_all(entry.path());
+            for entry in dirs.iter().take(dirs.len() - 4) {
+                if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                    tracing::warn!("cannot remove {}: {e}", entry.path().display());
+                }
             }
         }
     }
 }
 
 /// Set the local clipboard to point to local staged files so Nautilus/Dolphin/COSMIC paste them.
-#[cfg(test)]
+/// Publish received files as a file selection, never as text.
 pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
-    crate::clipboard::set_text(
-        &paths
-            .iter()
-            .map(|p| path_to_file_uri(p))
-            .collect::<Vec<_>>()
-            .join("\r\n"),
-    )
+    crate::clipboard::publish_locked(crate::clipboard::Selection::Files(paths.to_vec()), || {
+        write_file_clipboard(paths)
+    })
+}
+
+#[cfg(test)]
+fn write_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
+    *crate::clipboard::TEST_CLIPBOARD.lock().unwrap() =
+        Some(crate::clipboard::Selection::Files(paths.to_vec()));
+    Ok(())
 }
 #[cfg(not(test))]
-pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
+fn write_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
     crate::clipboard::ensure_display_env();
 
     let mut uri_list = String::new();
@@ -196,59 +228,24 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
         uri_list.push_str("\r\n");
     }
 
-    crate::clipboard::mark_synced(&uri_list);
-    let mut success = false;
+    let bytes = Some(uri_list.as_bytes());
+    let wayland =
+        std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok();
+    let mut success = wayland
+        && crate::clipboard::run_helper("wl-copy", &["-t", "text/uri-list"], bytes).is_some();
 
-    let mut wayland_copied = false;
-
-    // 1. Wayland wl-copy with text/uri-list
-    if std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("XDG_RUNTIME_DIR").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("wl-copy")
-            .args(["-t", "text/uri-list"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let wrote = stdin.write_all(uri_list.as_bytes()).is_ok();
-                drop(stdin);
-                if let Ok(st) = child.wait() {
-                    if st.success() && wrote {
-                        wayland_copied = true;
-                        success = true;
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. X11 xclip with text/uri-list
     // CRITICAL: NEVER run xclip if wl-copy succeeded!
     // In Wayland sessions with Xwayland (like Pop!_OS and Fedora), running xclip
     // makes Xwayland claim the Wayland clipboard, terminating wl-copy and advertising
     // text/plain to native Wayland apps, which causes COSMIC Files and Dolphin
     // to paste a text file instead of the actual file!
-    if !wayland_copied && std::env::var("DISPLAY").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", "text/uri-list"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let wrote = stdin.write_all(uri_list.as_bytes()).is_ok();
-                drop(stdin);
-                if let Ok(st) = child.wait() {
-                    if st.success() && wrote {
-                        success = true;
-                    }
-                }
-            }
-        }
+    if !success && std::env::var("DISPLAY").is_ok() {
+        success = crate::clipboard::run_helper(
+            "xclip",
+            &["-selection", "clipboard", "-t", "text/uri-list"],
+            bytes,
+        )
+        .is_some();
     }
 
     // CRITICAL: If wl-copy or xclip succeeded, return immediately!
@@ -260,8 +257,6 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
         info!("local file clipboard set ({} files)", paths.len());
         Ok(())
     } else {
-        // Fallback arboard plain text ONLY if wl-copy / xclip were unavailable
-
         anyhow::bail!("failed to set file clipboard via wl-copy or xclip")
     }
 }
@@ -271,25 +266,12 @@ pub fn set_file_clipboard(paths: &[PathBuf]) -> anyhow::Result<()> {
 pub fn show_notification(_: &str, _: &str) {}
 #[cfg(not(test))]
 pub fn show_notification(title: &str, body: &str) {
-    let _ = std::process::Command::new("notify-send")
+    if let Ok(mut child) = std::process::Command::new("notify-send")
         .args(["-a", "Manguesechee", "-i", "manguesechee", title, body])
-        .spawn();
-}
-
-/// Format bytes into human-readable string (e.g. "14.2 MB").
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.1} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.1} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{bytes} B")
+        .spawn()
+    {
+        // Reap it, without waiting for the notification service here.
+        std::thread::spawn(move || child.wait());
     }
 }
 
@@ -346,5 +328,39 @@ mod tests {
         assert!(parse_clipboard_file_uris(text).is_none());
 
         let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn same_basenames_are_renamed() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut paths = Vec::new();
+        for dir in ["a", "b"] {
+            std::fs::create_dir(root.path().join(dir))?;
+            paths.push(root.path().join(dir).join("note.txt"));
+            std::fs::write(paths.last().unwrap(), dir)?;
+        }
+        let (files, ..) = collect_checked(&paths)?;
+        let names: Vec<_> = files
+            .iter()
+            .filter_map(|f| f.relative_path.clone())
+            .collect();
+        assert_eq!(names, ["note.txt", "note (2).txt"]);
+        Ok(())
+    }
+
+    #[test]
+    fn retention_never_removes_the_published_delivery() -> anyhow::Result<()> {
+        let base = tempfile::tempdir()?;
+        // The published delivery is the oldest directory by modification time.
+        let keep = base.path().join("received-keep");
+        std::fs::create_dir(&keep)?;
+        for i in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::fs::create_dir(base.path().join(format!("received-{i}")))?;
+        }
+        clean_old_staged_dirs(&keep);
+        assert!(keep.is_dir());
+        assert_eq!(std::fs::read_dir(base.path())?.count(), 5);
+        Ok(())
     }
 }

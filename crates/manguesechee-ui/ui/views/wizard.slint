@@ -39,8 +39,7 @@ export component SetupWizard inherits VerticalBox {
         ComboBox {
             model: [
                 "Controller + Peer (Bidirectional - Recommended)",
-                "Controller only (Sends mouse/keyboard to peers)",
-                "Peer only (Receives input from another computer)"
+                "Receive only (never connect automatically)"
             ];
             current-index: root.wizard-role;
             selected => { root.wizard-role = self.current-index; }

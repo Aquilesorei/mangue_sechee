@@ -4,13 +4,27 @@
 
 use std::path::PathBuf;
 
+/// Directory of the agent's PID file and socket. Agent, UI and CLI resolve it
+/// the same way, whatever their environment.
 pub fn runtime_dir() -> PathBuf {
-    std::env::var("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(format!("/tmp/manguesechee-{}", unsafe { libc::getuid() }))
-        })
-        .join("manguesechee")
+    resolve_runtime_dir(std::env::var("XDG_RUNTIME_DIR").ok(), unsafe {
+        libc::getuid()
+    })
+    .join("manguesechee")
+}
+
+fn resolve_runtime_dir(configured: Option<String>, uid: u32) -> PathBuf {
+    match configured.filter(|dir| !dir.is_empty()) {
+        Some(dir) => dir.into(),
+        None => {
+            let session = PathBuf::from(format!("/run/user/{uid}"));
+            if session.is_dir() {
+                session
+            } else {
+                PathBuf::from(format!("/tmp/manguesechee-{uid}"))
+            }
+        }
+    }
 }
 
 pub fn pid_file() -> PathBuf {
@@ -131,6 +145,9 @@ pub enum AgentEvent {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PeerInfo {
+    /// Verified machine identity, empty until one is known.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     #[serde(default)]
     pub display_name: String,
@@ -164,6 +181,7 @@ impl PeerInfo {
             _ => (1, 0),
         };
         Self {
+            id: String::new(),
             name: n,
             display_name: disp,
             address: addr,
@@ -206,4 +224,42 @@ pub struct TransferHistoryEntry {
     pub total_bytes: u64,
     pub completed_at: String,
     pub is_receiving: bool,
+}
+
+/// Send one command to the agent and wait for its answer. An agent-side error
+/// is returned as an error.
+pub fn request(command: &GuiCommand) -> anyhow::Result<AgentEvent> {
+    use anyhow::Context;
+    use std::io::{BufRead, BufReader, Write};
+    let timeout = Some(std::time::Duration::from_secs(2));
+    let mut stream = std::os::unix::net::UnixStream::connect(socket_path())
+        .context("the agent is not running")?;
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    writeln!(stream, "{}", serde_json::to_string(command)?)?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .context("the agent did not answer")?;
+    match serde_json::from_str(&line).context("unreadable answer from the agent")? {
+        AgentEvent::Error { message } => anyhow::bail!("{message}"),
+        event => Ok(event),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_empty_runtime_variables_agree() {
+        assert_eq!(
+            resolve_runtime_dir(None, 4_000_000),
+            resolve_runtime_dir(Some(String::new()), 4_000_000)
+        );
+        assert_eq!(
+            resolve_runtime_dir(Some("/x".into()), 1),
+            PathBuf::from("/x")
+        );
+    }
 }
