@@ -263,6 +263,14 @@ impl Group {
     }
 }
 
+/// Dropping a `JoinHandle` detaches its task: without this an idle reader keeps
+/// its device open and later grabs it against the next group's reader.
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.running.values().for_each(JoinHandle::abort);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,6 +338,21 @@ mod tests {
                 epoch: 3
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_group_closes_idle_devices() {
+        let (links, _grab, _reports, _events) = links();
+        let (input, rx) = mpsc::channel(1);
+        let fake = Fake {
+            input: rx,
+            refuse: false,
+        };
+        let mut group = Group::new(links.grab.clone(), None, None);
+        let task = spawn_reader(1, Kind::Mouse, fake, links);
+        group.running.insert((Kind::Mouse, PathBuf::new()), task);
+        drop(group);
+        input.closed().await;
     }
 
     #[tokio::test]
