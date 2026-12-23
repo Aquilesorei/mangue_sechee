@@ -362,7 +362,17 @@ impl EdgeDetector {
                 }
             }
             None => {
-                self.contact_start = None;
+                // Sliding along the edge or jitter must not restart the dwell
+                // timer; only moving away from that edge does.
+                let resting = self.contact_start.is_some_and(|(edge, _)| match edge {
+                    Edge::Right => self.x >= self.width - 1.0,
+                    Edge::Left => self.x <= 0.0,
+                    Edge::Bottom => self.y >= self.height - 1.0,
+                    Edge::Top => self.y <= 0.0,
+                });
+                if !resting {
+                    self.contact_start = None;
+                }
                 None
             }
         }
@@ -458,6 +468,24 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         let crossed3 = detector.update(2, 0);
         assert_eq!(crossed3, Some(Edge::Right));
+    }
+
+    #[test]
+    fn sliding_along_the_edge_keeps_the_dwell_timer() {
+        let mut detector = EdgeDetector::new(1920, 1080).with_settings(50, 50, false, 20);
+        detector.x = 1919.0;
+        detector.y = 500.0;
+        assert_eq!(detector.update(2, 0), None);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(detector.update(0, 3), None);
+        assert_eq!(detector.update(2, 0), Some(Edge::Right));
+
+        // Moving away from the edge starts over.
+        detector.x = 1919.0;
+        assert_eq!(detector.update(2, 0), None);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(detector.update(-10, 0), None);
+        assert_eq!(detector.update(12, 0), None);
     }
 
     #[test]
