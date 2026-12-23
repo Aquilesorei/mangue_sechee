@@ -50,6 +50,9 @@ struct PeerIdentity {
     display_name: String,
 }
 
+/// A Wi-Fi link can stall for seconds; only a longer block means it is gone.
+const LINK_PATIENCE: Duration = Duration::from_secs(5);
+
 async fn exchange_identity(
     transport: &mut TcpTransport,
     local_name: &str,
@@ -382,11 +385,10 @@ pub async fn connect_to(
             };
             let takeover = matches!(message, Message::EdgeCrossed { .. });
             let ping = matches!(message, Message::Ping);
-            tokio::time::timeout(Duration::from_millis(750), sender.send(&message)).await??;
+            tokio::time::timeout(LINK_PATIENCE, sender.send(&message)).await??;
             fence.pings += u64::from(ping);
             if takeover {
-                tokio::time::timeout(Duration::from_millis(750), sender.send(&Message::Ping))
-                    .await??;
+                tokio::time::timeout(LINK_PATIENCE, sender.send(&Message::Ping)).await??;
                 fence.pings += 1;
                 fence.takeover = fence.pings;
             }

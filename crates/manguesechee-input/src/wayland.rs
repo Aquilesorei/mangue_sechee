@@ -40,6 +40,17 @@ use tracing::{info, warn};
 /// Attempt to detect the primary screen resolution from DRM or display compositor.
 /// Returns `Some((width, height))` on success, or `None` if detection fails.
 pub fn try_detect_screen_size() -> Option<(u32, u32)> {
+    // 0. KDE: the cursor travels in logical (scaled) pixels, not panel pixels.
+    if let Ok(output) = std::process::Command::new("kscreen-doctor")
+        .arg("-o")
+        .output()
+    {
+        if let Some((w, h)) = parse_kscreen_geometry(&String::from_utf8_lossy(&output.stdout)) {
+            info!("detected logical desktop size from kscreen-doctor: {w}×{h}");
+            return Some((w, h));
+        }
+    }
+
     // 1. Try reading DRM connector states directly
     if let Ok(drm) = std::fs::read_dir("/sys/class/drm") {
         for entry in drm.filter_map(|e| e.ok()) {
@@ -174,6 +185,35 @@ fn parse_kscreen_doctor_output(s: &str) -> Option<(u32, u32)> {
     None
 }
 
+/// Bounding box of the outputs' `Geometry: x,y WxH` lines, colour codes included.
+fn parse_kscreen_geometry(s: &str) -> Option<(u32, u32)> {
+    let mut plain = String::with_capacity(s.len());
+    let mut escape = false;
+    for c in s.chars() {
+        match c {
+            '\x1b' => escape = true,
+            'm' if escape => escape = false,
+            _ if escape => {}
+            _ => plain.push(c),
+        }
+    }
+    plain
+        .lines()
+        .filter_map(|line| {
+            let (at, size) = line
+                .trim()
+                .strip_prefix("Geometry:")?
+                .trim()
+                .split_once(' ')?;
+            let (x, y) = at.split_once(',')?;
+            let (w, h) = parse_mode(size)?;
+            let right = x.parse::<u32>().ok()?.checked_add(w)?;
+            let bottom = y.parse::<u32>().ok()?.checked_add(h)?;
+            (w > 0 && h > 0).then_some((right, bottom))
+        })
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
 fn parse_kscreen_token(token: &str) -> Option<(u32, u32)> {
     // Format: "1:3072x1920@60.14*!" or "*1:3072x1920"
     let clean = token.trim_matches(|c: char| {
@@ -209,6 +249,15 @@ mod tests {
     fn test_parse_kscreen_doctor() {
         let sample = "Output: 1 eDP-1\n\tenabled\n\tModes:  1:3072x1920@60.14*!  2:3072x1920@40.09  3:1600x1200@59.87\n\tGeometry: 0,0 1536x960";
         assert_eq!(parse_kscreen_doctor_output(sample), Some((3072, 1920)));
+    }
+
+    #[test]
+    fn kscreen_geometry_is_the_logical_desktop() {
+        let one = "\tModes: 1:3072x1920@60*!\n\x1b[01;33m\tGeometry: \x1b[0;0m0,0 1536x960\n";
+        assert_eq!(parse_kscreen_geometry(one), Some((1536, 960)));
+        let two = "Geometry: 0,0 1536x960\nGeometry: 1536,0 1920x1080";
+        assert_eq!(parse_kscreen_geometry(two), Some((3456, 1080)));
+        assert_eq!(parse_kscreen_geometry("Modes: 1:800x600"), None);
     }
 
     #[test]

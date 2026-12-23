@@ -486,7 +486,7 @@ async fn run_server_event_loop(
 ) -> anyhow::Result<()> {
     loop {
         let msg = if ctx.control.is_some() {
-            match tokio::time::timeout(Duration::from_secs(5), receiver.receive()).await {
+            match tokio::time::timeout(Duration::from_secs(15), receiver.receive()).await {
                 Ok(msg) => msg,
                 Err(_) => {
                     warn!("timed out waiting for peer with active control — releasing virtual devices");

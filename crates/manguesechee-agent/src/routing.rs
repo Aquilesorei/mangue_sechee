@@ -1,5 +1,6 @@
 use crate::capture::{Group, Kind, Report};
 use crate::{edge::EdgeDetector, ipc_server::SharedState, Opts};
+use manguesechee_core::ipc::PeerInfo;
 use manguesechee_core::{
     config,
     events::InputEvent,
@@ -200,7 +201,7 @@ impl Router {
         let coords = |id: &str| {
             self.routes
                 .get(id)
-                .and_then(|r| s.peers.iter().find(|p| p.address == r.address))
+                .and_then(|r| peer_of(&s.peers, id, &r.address))
                 .map(|p| (p.grid_x, p.grid_y))
         };
         let (x, y) = self.active.as_deref().and_then(coords).unwrap_or((0, 0));
@@ -234,9 +235,7 @@ impl Router {
             .map(|(id, r)| {
                 (
                     id.clone(),
-                    s.peers
-                        .iter()
-                        .find(|p| p.address == r.address)
+                    peer_of(&s.peers, id, &r.address)
                         .map(|p| Edge::from_str(&p.position))
                         .unwrap_or(Edge::Right),
                 )
@@ -328,6 +327,13 @@ impl Router {
             }
         }
     }
+}
+
+/// Discovery moves a peer between its addresses while a session stays up, so
+/// the identity decides and the address is only the fallback.
+fn peer_of<'a>(peers: &'a [PeerInfo], id: &str, address: &str) -> Option<&'a PeerInfo> {
+    let by_id = peers.iter().find(|p| p.id == id);
+    by_id.or_else(|| peers.iter().find(|p| p.address == address))
 }
 
 async fn next_input(group: &mut Option<Group>) -> (Option<Report>, Option<(u64, InputEvent)>) {
@@ -486,6 +492,20 @@ mod tests {
         confirm(&mut r, &s, 1);
         assert_eq!(r.active.as_deref(), Some("B"));
         assert!(matches!(b.try_recv(), Ok(Message::EdgeCrossed { .. })));
+    }
+
+    #[test]
+    fn a_peer_whose_address_changed_is_still_reachable() {
+        let mut r = router();
+        let s: SharedState = Default::default();
+        let _b = add(&mut r, &s, "B", 1, 1);
+        let mut state = s.lock().unwrap();
+        state.peers[0].id = "B".into();
+        state.peers[0].address = "[::1]:1".into();
+        drop(state);
+        ready(&mut r, &s, 1, Kind::Keyboard);
+        r.cross(&s, Edge::Right, None);
+        assert!(r.pending.is_some());
     }
 
     #[test]
