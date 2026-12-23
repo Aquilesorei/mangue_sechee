@@ -283,7 +283,7 @@ emergency_escape = "Ctrl+Alt+Escape"
 - **Screen** — The agent uses detected dimensions when available and falls back to `[screen]`. A standalone agent accepts `--width` and `--height` to override detection.
 - **Hotkeys** — The configurable bindings affect the controller. The built-in **Ctrl+Alt+Escape** remains available even if you change `emergency_escape`.
 - **Errors** — An unreadable or invalid `config.toml` stops the agent with a message; it is never replaced by defaults.
-- **One controller at a time** — While one machine controls this computer, other machines are refused.
+- **One controller at a time** — While one machine controls this computer, other machines are refused. A machine that is itself controlling a peer gives that up when the peer takes over: moving the peer's own mouse or keyboard toward you makes it the controller, so the last one to act wins.
 - **Peers** — Explicit `grid_x` and `grid_y` take precedence over `position`. Pairing records are stored separately in `known_peers.json`. Adding a layout entry alone grants no access.
 
 For example, a saved peer to the right has a layout entry like this. Keep the actual peer ID and address from your installation.

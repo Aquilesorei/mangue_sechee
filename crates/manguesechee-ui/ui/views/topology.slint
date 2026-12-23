@@ -37,16 +37,16 @@ export component TopologyView inherits VerticalBox {
 
     function peer-name-at(x: int, y: int) -> string {
         if x == root.peer1-x && y == root.peer1-y {
-            return root.peers.length > 0 && root.peers[0].name != "" ? root.peers[0].name : (root.connected-peer != "" ? root.connected-peer : "Peer 1");
+            return root.peers.length > 0 && root.peers[0].display-name != "" ? root.peers[0].display-name : (root.connected-peer != "" ? root.connected-peer : "Peer 1");
         }
         if x == root.peer2-x && y == root.peer2-y {
-            return root.peers.length > 1 && root.peers[1].name != "" ? root.peers[1].name : "Peer 2";
+            return root.peers.length > 1 && root.peers[1].display-name != "" ? root.peers[1].display-name : "Peer 2";
         }
         if x == root.peer3-x && y == root.peer3-y {
-            return root.peers.length > 2 && root.peers[2].name != "" ? root.peers[2].name : "Peer 3";
+            return root.peers.length > 2 && root.peers[2].display-name != "" ? root.peers[2].display-name : "Peer 3";
         }
         if x == root.peer4-x && y == root.peer4-y {
-            return root.peers.length > 3 && root.peers[3].name != "" ? root.peers[3].name : "Peer 4";
+            return root.peers.length > 3 && root.peers[3].display-name != "" ? root.peers[3].display-name : "Peer 4";
         }
         return "";
     }
@@ -69,6 +69,7 @@ export component TopologyView inherits VerticalBox {
 
     // Header Explanation & Focus Traversal Hint
     Rectangle {
+        vertical-stretch: 0;
         background: Theme.surface-card;
         border-radius: 8px;
         border-width: 1px;
@@ -252,7 +253,7 @@ export component TopologyView inherits VerticalBox {
 
                 // Slot (-1, 0): Left 1
                 Rectangle {
-                    width: 130px;
+                    width: 180px;
                     height: 94px;
                     border-radius: 8px;
                     background: root.has-peer(-1, 0) ? Theme.surface-card : (root.setting-peer-pos == "left" ? Theme.surface-card : (slot-l1-touch.has-hover ? Theme.surface-hover : Theme.slot-empty-bg));
@@ -356,7 +357,7 @@ export component TopologyView inherits VerticalBox {
 
                 // Slot (1, 0): Right 1
                 Rectangle {
-                    width: 130px;
+                    width: 180px;
                     height: 94px;
                     border-radius: 8px;
                     background: root.has-peer(1, 0) ? Theme.surface-card : (root.setting-peer-pos == "right" ? Theme.surface-card : (slot-r1-touch.has-hover ? Theme.surface-hover : Theme.slot-empty-bg));
@@ -524,6 +525,7 @@ export component TopologyView inherits VerticalBox {
     }
 
     HorizontalBox {
+        vertical-stretch: 0;
         spacing: 8px;
         Text {
             text: "Presets:";
@@ -566,4 +568,7 @@ export component TopologyView inherits VerticalBox {
             }
         }
     }
+
+    // Takes the spare height so that nothing above gets stretched.
+    Rectangle { vertical-stretch: 1; }
 }

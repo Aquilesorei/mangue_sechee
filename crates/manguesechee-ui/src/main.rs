@@ -846,6 +846,7 @@ fn apply_status(
         w.set_tls_active(false);
         w.set_topology_configured(false);
         w.set_active_transfers((&[] as &[TransferItem]).into());
+        w.set_topology_peers((&[] as &[PeerEntry]).into());
         w.set_peers((&[] as &[PeerEntry]).into());
         if let Some(handle) = th {
             handle.update(move |t| {
@@ -987,6 +988,12 @@ fn apply_status(
             }
         })
         .collect();
+    let verified: Vec<PeerEntry> = entries
+        .iter()
+        .filter(|p| p.paired || p.connected)
+        .cloned()
+        .collect();
+    w.set_topology_peers(verified.as_slice().into());
     w.set_peers(entries.as_slice().into());
 }
 

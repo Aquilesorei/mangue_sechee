@@ -35,6 +35,8 @@ export component MainWindow inherits Window {
     in-out property <bool>        discovery:          true;
     in-out property <bool>        cursor-locked:      false;
     in-out property <[PeerEntry]> peers:              [];
+    // Saved addresses that never proved an identity are not on the desk.
+    in property <[PeerEntry]> topology-peers: [];
     in-out property <[string]>    log-lines:          [];
     in-out property <[TransferItem]> active-transfers: [];
     in-out property <[HistoryItem]>  transfer-history: [];
@@ -217,7 +219,7 @@ export component MainWindow inherits Window {
 
                 // TAB 1: SCREEN TOPOLOGY
                 if root.active-tab == 1 : TopologyView {
-                    peers: root.peers;
+                    peers: root.topology-peers;
                     connected-peer: root.connected-peer;
                     setting-peer-pos <=> root.setting-peer-pos;
                     local-name: root.local-name;

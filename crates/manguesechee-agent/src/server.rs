@@ -303,12 +303,19 @@ impl ServerLoopContext<'_> {
         self.devices.release_all()
     }
 
-    /// Claim the single injection seat of this machine.
+    /// Claim the single injection seat of this machine. Being the controller
+    /// ourselves is no obstacle: the peer only asks after someone moved its
+    /// physical devices, so the last one to act wins. Another controller does
+    /// keep the seat.
     fn claim(&self) -> bool {
         let mut s = self.ipc_state.lock().unwrap();
-        let free = s.seat.is_none_or(|owner| owner == self.session) && !s.is_forwarding;
+        let free = s.seat.is_none_or(|owner| owner == self.session);
         if free {
             s.seat = Some(self.session);
+            // Give up our own remote control, pending or active.
+            if let Some(router) = &s.router {
+                let _ = router.send(crate::routing::Command::Release);
+            }
         }
         free
     }
@@ -619,6 +626,13 @@ mod tests {
     #[test]
     fn only_one_controller_owns_the_seat() -> anyhow::Result<()> {
         let state: crate::ipc_server::SharedState = Default::default();
+        let (router, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut s = state.lock().unwrap();
+            s.router = Some(router);
+            // We are controlling a peer: a takeover must still succeed.
+            s.is_forwarding = true;
+        }
         let files = Arc::new(AtomicBool::new(false));
         let (out_a, mut a_rx) = tokio::sync::mpsc::channel(8);
         let (out_b, mut b_rx) = tokio::sync::mpsc::channel(8);
@@ -653,7 +667,15 @@ mod tests {
         };
 
         handle_server_message(cross(), &mut a)?;
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(crate::routing::Command::Release)
+        ));
         handle_server_message(cross(), &mut b)?;
+        assert!(
+            commands.try_recv().is_err(),
+            "a refusal released our control"
+        );
         handle_server_message(key(), &mut b)?;
         assert!(b.devices.keyboard.held.is_empty());
         handle_server_message(Message::Ping, &mut b)?;
