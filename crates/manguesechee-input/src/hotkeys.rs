@@ -200,7 +200,22 @@ impl HotkeyMatcher {
             }
         }
 
-        // 3. Directional spatial grid navigation: Ctrl + Alt + Arrow keys
+        // 3. Switch screen (teleport jump)
+        if let Some(ref combo) = self.switch_screen {
+            if combo.matches(key, ctrl, alt, shift, meta) {
+                return Some(HotkeyAction::SwitchScreen);
+            }
+        }
+
+        // 4. Toggle cursor lock
+        if let Some(ref combo) = self.toggle_lock {
+            if combo.matches(key, ctrl, alt, shift, meta) {
+                return Some(HotkeyAction::ToggleCursorLock);
+            }
+        }
+
+        // 5. Directional spatial grid navigation: Ctrl + Alt + Arrow keys, after
+        // the configured shortcuts so that one of them may use an arrow
         if ctrl && alt {
             match key {
                 KeyCode::KEY_UP => return Some(HotkeyAction::DirectionalJump(Edge::Top)),
@@ -208,20 +223,6 @@ impl HotkeyMatcher {
                 KeyCode::KEY_LEFT => return Some(HotkeyAction::DirectionalJump(Edge::Left)),
                 KeyCode::KEY_RIGHT => return Some(HotkeyAction::DirectionalJump(Edge::Right)),
                 _ => {}
-            }
-        }
-
-        // 4. Switch screen (teleport jump)
-        if let Some(ref combo) = self.switch_screen {
-            if combo.matches(key, ctrl, alt, shift, meta) {
-                return Some(HotkeyAction::SwitchScreen);
-            }
-        }
-
-        // 5. Toggle cursor lock
-        if let Some(ref combo) = self.toggle_lock {
-            if combo.matches(key, ctrl, alt, shift, meta) {
-                return Some(HotkeyAction::ToggleCursorLock);
             }
         }
 
@@ -320,6 +321,21 @@ mod tests {
 
         // Pressing Right Arrow alone should not trigger switch
         assert_eq!(matcher.process_key(KeyCode::KEY_RIGHT, true), None);
+    }
+
+    #[test]
+    fn a_configured_arrow_shortcut_wins_over_the_grid_jump() {
+        let cfg = HotkeyConfig {
+            switch_screen: "Ctrl+Alt+Right".into(),
+            ..HotkeyConfig::default()
+        };
+        let mut matcher = HotkeyMatcher::from_config(&cfg);
+        matcher.process_key(KeyCode::KEY_LEFTCTRL, true);
+        matcher.process_key(KeyCode::KEY_LEFTALT, true);
+        assert_eq!(
+            matcher.process_key(KeyCode::KEY_RIGHT, true),
+            Some(HotkeyAction::SwitchScreen)
+        );
     }
 
     #[test]

@@ -7,7 +7,10 @@ use manguesechee_core::{
     protocol::{Edge, Message},
 };
 use manguesechee_input::{HotkeyAction, HotkeyMatcher};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
@@ -61,6 +64,11 @@ struct Router {
     epoch: u64,
     hotkeys: HotkeyMatcher,
     edge: EdgeDetector,
+    /// Keys physically down, per device.
+    down: BTreeSet<(u64, u16)>,
+    /// A shortcut pressed while local, run once every key is up: grabbing
+    /// earlier would hide the releases from the local desktop.
+    armed: Option<HotkeyAction>,
 }
 
 impl Router {
@@ -74,6 +82,8 @@ impl Router {
             epoch: 0,
             hotkeys,
             edge,
+            down: BTreeSet::new(),
+            armed: None,
         }
     }
 
@@ -166,6 +176,7 @@ impl Router {
         match report {
             Report::Ready { device, kind, held } => {
                 for key in held {
+                    self.down.insert((device, key.0));
                     self.hotkeys.track(device, key, true);
                 }
                 self.readers.insert(device, Reader { kind, grabbed: 0 });
@@ -187,6 +198,8 @@ impl Router {
                 }
                 warn!("input device lost: {error}");
                 self.hotkeys.remove_device(device);
+                self.down.retain(|(d, _)| *d != device);
+                self.armed = None;
                 if self.active.is_some() || self.pending.is_some() {
                     state.lock().unwrap().last_error =
                         Some(format!("Input device lost, control returned: {error}"));
@@ -196,7 +209,8 @@ impl Router {
         }
     }
 
-    fn cross(&mut self, state: &SharedState, edge: Edge, ratio: Option<f32>) {
+    /// What lies beyond `edge`: a peer, this machine (`Some(None)`) or nothing.
+    fn neighbour(&self, state: &SharedState, edge: Edge) -> Option<Option<String>> {
         let s = state.lock().unwrap();
         let coords = |id: &str| {
             self.routes
@@ -207,18 +221,32 @@ impl Router {
         let (x, y) = self.active.as_deref().and_then(coords).unwrap_or((0, 0));
         let (dx, dy) = edge.delta();
         let cell = (x.saturating_add(dx), y.saturating_add(dy));
+        if cell == (0, 0) {
+            return Some(None);
+        }
         let mut found = self.routes.keys().filter(|id| coords(id) == Some(cell));
-        // Never guess between two machines, and (0, 0) is this one.
-        let dest = match (found.next(), found.next()) {
-            (Some(id), None) if cell != (0, 0) => Some(id.clone()),
+        // Never guess between two machines.
+        match (found.next(), found.next()) {
+            (Some(id), None) => Some(Some(id.clone())),
             (Some(_), Some(_)) => {
                 warn!("two peers share grid cell {cell:?}; not switching");
                 None
             }
             _ => None,
-        };
-        drop(s);
+        }
+    }
+
+    fn cross(&mut self, state: &SharedState, edge: Edge, ratio: Option<f32>) {
+        let dest = self.neighbour(state, edge).flatten();
         self.handoff(dest, edge, ratio);
+    }
+
+    fn shortcut(&mut self, action: HotkeyAction, state: &SharedState) {
+        match action {
+            HotkeyAction::SwitchScreen => self.toggle(state),
+            HotkeyAction::DirectionalJump(direction) => self.cross(state, direction, None),
+            _ => {}
+        }
     }
 
     fn toggle(&mut self, state: &SharedState) {
@@ -282,6 +310,22 @@ impl Router {
     }
 
     fn input(&mut self, device: u64, event: InputEvent, state: &SharedState) {
+        if let InputEvent::Key { key, pressed } = &event {
+            if *pressed {
+                self.down.insert((device, key.0));
+            } else {
+                self.down.remove(&(device, key.0));
+            }
+        }
+        self.dispatch(device, event, state);
+        if self.down.is_empty() {
+            if let Some(action) = self.armed.take() {
+                self.shortcut(action, state);
+            }
+        }
+    }
+
+    fn dispatch(&mut self, device: u64, event: InputEvent, state: &SharedState) {
         let action = match &event {
             InputEvent::Key { key, pressed } => self.hotkeys.process(device, *key, *pressed),
             _ => None,
@@ -300,13 +344,22 @@ impl Router {
                     }
                 });
             }
-            Some(HotkeyAction::SwitchScreen) => self.toggle(state),
             Some(HotkeyAction::EmergencyEscape) => {
+                self.armed = None;
                 // Also evict a remote controller of this machine.
                 state.lock().unwrap().seat = None;
                 self.handoff(None, Edge::Right, None);
             }
-            Some(HotkeyAction::DirectionalJump(direction)) => self.cross(state, direction, None),
+            // Nothing that way: the arrow belongs to the remote application.
+            Some(HotkeyAction::DirectionalJump(direction))
+                if self.active.is_some() && self.neighbour(state, direction).is_none() =>
+            {
+                self.forward(event)
+            }
+            Some(action) if self.active.is_none() && self.pending.is_none() => {
+                self.armed = Some(action)
+            }
+            Some(action) => self.shortcut(action, state),
             None if self.active.is_some() => self.forward(event),
             None if self.pending.is_some() => {}
             None => {
@@ -407,6 +460,8 @@ pub fn spawn(opts: &Opts, cfg: &config::Config, state: SharedState) -> Control {
                 for device in std::mem::take(&mut router.readers).into_keys() {
                     router.hotkeys.remove_device(device);
                 }
+                router.down.clear();
+                router.armed = None;
             }
             if published != router.active {
                 published = router.active.clone();
@@ -509,6 +564,43 @@ mod tests {
     }
 
     #[test]
+    fn a_local_shortcut_waits_for_every_key_to_be_released() {
+        let mut r = router();
+        let s: SharedState = Default::default();
+        let _b = add(&mut r, &s, "B", 1, 1);
+        ready(&mut r, &s, 1, Kind::Keyboard);
+        let keys = [
+            KeyCode::KEY_LEFTCTRL,
+            KeyCode::KEY_LEFTALT,
+            KeyCode::KEY_TAB,
+        ];
+        for k in keys {
+            key(&mut r, &s, k, true);
+        }
+        key(&mut r, &s, keys[2], false);
+        key(&mut r, &s, keys[1], false);
+        assert_eq!(*r.grab.borrow(), 0, "grabbed with Ctrl still down");
+        key(&mut r, &s, keys[0], false);
+        assert!(r.pending.is_some() && *r.grab.borrow() != 0);
+    }
+
+    #[test]
+    fn an_arrow_with_no_neighbour_goes_to_the_remote() {
+        let mut r = router();
+        let s: SharedState = Default::default();
+        let mut b = add(&mut r, &s, "B", 1, 1);
+        ready(&mut r, &s, 1, Kind::Keyboard);
+        r.cross(&s, Edge::Right, None);
+        confirm(&mut r, &s, 1);
+        key(&mut r, &s, KeyCode::KEY_LEFTCTRL, true);
+        key(&mut r, &s, KeyCode::KEY_LEFTALT, true);
+        while b.try_recv().is_ok() {}
+        key(&mut r, &s, KeyCode::KEY_UP, true);
+        assert_eq!(r.active.as_deref(), Some("B"));
+        assert!(matches!(b.try_recv(), Ok(Message::InputEvent(_))));
+    }
+
+    #[test]
     fn a_failed_or_partial_grab_stays_local() {
         let mut r = router();
         let s: SharedState = Default::default();
@@ -563,7 +655,8 @@ mod tests {
         ready(&mut r, &s, 1, Kind::Keyboard);
         key(&mut r, &s, KeyCode::KEY_LEFTCTRL, true);
         key(&mut r, &s, KeyCode::KEY_LEFTALT, true);
-        key(&mut r, &s, KeyCode::KEY_RIGHT, true);
+        // Crossing the edge mid-drag keeps the modifiers; shortcuts wait instead.
+        r.cross(&s, Edge::Right, None);
         confirm(&mut r, &s, 1);
         assert!(matches!(b.try_recv(), Ok(Message::EdgeCrossed { .. })));
         assert!(matches!(

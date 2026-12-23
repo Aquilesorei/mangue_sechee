@@ -329,7 +329,16 @@ fn handle_server_message(msg: Message, ctx: &mut ServerLoopContext<'_>) -> anyho
         Message::EdgeCrossed { edge: entry, ratio } => {
             let return_edge = entry.opposite();
             if ctx.claim() {
-                ctx.edge.set_allowed_edge(None);
+                // With no third machine to hop to, any other edge would only
+                // throw the pointer back by accident.
+                // ponytail: a hub layout we cannot see looks like two machines;
+                // send the grid to the controlled side if that matters.
+                let neighbours = {
+                    let s = ctx.ipc_state.lock().unwrap();
+                    s.peers.iter().filter(|p| p.connected).count()
+                };
+                ctx.edge
+                    .set_allowed_edge((neighbours <= 1).then_some(return_edge));
                 ctx.edge.place_at_entry_ratio(&return_edge, ratio);
                 ctx.control = Some(return_edge);
                 ctx.refused = None;
@@ -613,7 +622,7 @@ mod tests {
         let files = Arc::new(AtomicBool::new(false));
         let (out_a, mut a_rx) = tokio::sync::mpsc::channel(8);
         let (out_b, mut b_rx) = tokio::sync::mpsc::channel(8);
-        let mut edges = [EdgeDetector::new(100, 100), EdgeDetector::new(100, 100)];
+        let mut edges = [EdgeDetector::new(1920, 1080), EdgeDetector::new(1920, 1080)];
         let mut devices = [VirtualDevices::new()?, VirtualDevices::new()?];
         let [edge_a, edge_b] = &mut edges;
         let [dev_a, dev_b] = &mut devices;
@@ -658,6 +667,19 @@ mod tests {
         a.release()?;
         handle_server_message(cross(), &mut b)?;
         assert_eq!(state.lock().unwrap().seat, Some([2; 32]));
+
+        // Two machines: only the edge we came through (Left) leads back.
+        std::thread::sleep(Duration::from_millis(1600)); // entry cooldown
+        while b_rx.try_recv().is_ok() {}
+        let push = |dx, dy| Message::InputEvent(InputEvent::MouseMove { dx, dy });
+        // Right wall, then top wall, each away from the corners.
+        handle_server_message(push(5000, 0), &mut b)?;
+        handle_server_message(push(-900, 0), &mut b)?;
+        handle_server_message(push(0, -5000), &mut b)?;
+        assert!(b_rx.try_recv().is_err() && b.control.is_some());
+        handle_server_message(push(0, 500), &mut b)?;
+        handle_server_message(push(-5000, 0), &mut b)?;
+        assert!(matches!(b_rx.try_recv()?, Message::ReturnControl { .. }));
         Ok(())
     }
 }
