@@ -550,7 +550,7 @@ fn handle_command(
 fn forget_peer(state: &SharedState, target: &str) -> anyhow::Result<()> {
     let ids = crate::session::forget(state, target)?;
     let gone = |id: &str, address: Option<&str>| {
-        ids.iter().any(|i| i == id) || address == Some(target) || id == target
+        ids.iter().any(|i| i == id) || id == target || same_endpoint(address, target)
     };
     state
         .lock()
@@ -562,9 +562,24 @@ fn forget_peer(state: &SharedState, target: &str) -> anyhow::Result<()> {
     })
 }
 
+/// A saved address may omit the default port that the interface sends back.
+fn same_endpoint(saved: Option<&str>, target: &str) -> bool {
+    use manguesechee_core::files::normalized;
+    saved.is_some_and(|saved| {
+        saved == target || normalized(saved).is_some_and(|a| Some(a) == normalized(target))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_address_without_a_port_can_be_forgotten() {
+        assert!(same_endpoint(Some("10.0.0.1"), "10.0.0.1:24800"));
+        assert!(!same_endpoint(Some("10.0.0.1:4800"), "10.0.0.1:24800"));
+        assert!(!same_endpoint(None, "10.0.0.1:24800"));
+    }
 
     #[test]
     fn invalid_topology_requests_change_nothing() {
