@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub type Control = mpsc::UnboundedSender<Command>;
 #[derive(Debug)]
@@ -134,6 +134,10 @@ impl Router {
         if let Some(id) = destination.filter(|id| self.routes.contains_key(id)) {
             if was_remote.is_some() || self.holds_hardware() {
                 self.activate(id, edge, ratio);
+            } else if self.typing() {
+                // Grabbing now would hide the release from the local desktop,
+                // which would repeat the key forever.
+                debug!("not switching to {id}: a key is held");
             } else if self.readers.values().any(|r| r.kind == Kind::Keyboard) {
                 // The emergency shortcut needs a captured keyboard.
                 self.pending = Some(Pending { id, edge, ratio });
@@ -144,6 +148,14 @@ impl Router {
             }
         }
         self.settle();
+    }
+
+    /// Whether anything but a modifier is down.
+    fn typing(&self) -> bool {
+        let modifiers = self.hotkeys.held_modifiers();
+        self.down
+            .iter()
+            .any(|(_, code)| !modifiers.iter().any(|m| m.0 == *code))
     }
 
     fn activate(&mut self, id: String, edge: Edge, ratio: Option<f32>) {
@@ -598,6 +610,20 @@ mod tests {
         key(&mut r, &s, KeyCode::KEY_UP, true);
         assert_eq!(r.active.as_deref(), Some("B"));
         assert!(matches!(b.try_recv(), Ok(Message::InputEvent(_))));
+    }
+
+    #[test]
+    fn a_held_letter_keeps_control_local() {
+        let mut r = router();
+        let s: SharedState = Default::default();
+        let _b = add(&mut r, &s, "B", 1, 1);
+        ready(&mut r, &s, 1, Kind::Keyboard);
+        key(&mut r, &s, KeyCode::KEY_V, true);
+        r.cross(&s, Edge::Right, None);
+        assert!(r.pending.is_none() && *r.grab.borrow() == 0);
+        key(&mut r, &s, KeyCode::KEY_V, false);
+        r.cross(&s, Edge::Right, None);
+        assert!(r.pending.is_some());
     }
 
     #[test]
